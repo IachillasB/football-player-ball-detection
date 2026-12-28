@@ -1,0 +1,12 @@
+Download check of data/raw/soccernet_v3_h250/YOLO.zip
+Source: https://zenodo.org/api/records/7808511/files/YOLO.zip/content (Zenodo record 7808511)
+Checked: 2026-12-28T20:43:42Z
+Expected (Zenodo record): 2544758991 bytes, md5 cdc2401a3275615da894a1b8edfec119
+
+$ python -c "import os; print(os.path.getsize(...))"
+2544758991 bytes
+
+$ certutil -hashfile data\raw\soccernet_v3_h250\YOLO.zip MD5
+MD5 hash of YOLO.zip:
+cdc2401a3275615da894a1b8edfec119
+CertUtil: -hashfile command completed successfully.

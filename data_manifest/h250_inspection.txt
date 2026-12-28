@@ -1,0 +1,92 @@
+match id regex (group 1 of file stem): ^(.*?)_\d+(?:_\d+)?$
+
+== train ==
+images: 14368 labels: 14368 images without label: 0 labels without image: 0
+extensions: {'.jpg': 14368}
+15 sample names (evenly spaced in sorted order):
+    england_epl_2014-2015_2015-02-21-18-00Chelsea1-1Burnley_0.jpg
+    england_epl_2015-2016_2015-11-07-18-00ManchesterUnited2-0WestBrom_2_0.jpg
+    england_epl_2015-2016_2016-04-09-19-30ManchesterCity2-1WestBrom_12.jpg
+    england_epl_2016-2017_2016-12-11-19-30Liverpool2-2WestHam_5.jpg
+    europe_uefa-champions-league_2014-2015_2014-12-09-22-45Liverpool1-1Basel_30.jpg
+    europe_uefa-champions-league_2015-2016_2015-09-15-21-45Sevilla3-0B.Monchengladbach_23.jpg
+    europe_uefa-champions-league_2015-2016_2015-11-24-20-00ZenitPetersburg2-0Valencia_21_0.jpg
+    europe_uefa-champions-league_2016-2017_2016-12-06-22-45Benfica1-2Napoli_58.jpg
+    france_ligue-1_2016-2017_2017-02-10-22-45Bordeaux0-3ParisSG_16_1.jpg
+    germany_bundesliga_2015-2016_2015-08-22-16-30Hoffenheim1-2BayernMunich_29.jpg
+    italy_serie-a_2015-2016_2015-09-22-21-45Udinese2-3ACMilan_18.jpg
+    italy_serie-a_2016-2017_2017-01-15-17-00Napoli3-1Pescara_34.jpg
+    spain_laliga_2014-2015_2015-02-21-18-00Barcelona0-1Malaga_21.jpg
+    spain_laliga_2016-2017_2016-08-27-21-15RealMadrid2-1CeltaVigo_14_0.jpg
+    spain_laliga_2016-2017_2017-02-19-22-45Barcelona2-1Leganes_11.jpg
+
+== valid ==
+images: 2726 labels: 2726 images without label: 0 labels without image: 0
+extensions: {'.jpg': 2726}
+15 sample names (evenly spaced in sorted order):
+    england_epl_2014-2015_2015-04-11-19-30Burnley0-1Arsenal_0.jpg
+    england_epl_2016-2017_2016-09-10-17-00Arsenal2-1Southampton_2.jpg
+    england_epl_2016-2017_2016-10-29-17-00Tottenham1-1Leicester_6_0.jpg
+    europe_uefa-champions-league_2014-2015_2015-03-10-22-45FCPorto4-0Basel_1.jpg
+    europe_uefa-champions-league_2015-2016_2015-09-29-21-45Arsenal2-3OlympiakosPiraeus_22.jpg
+    europe_uefa-champions-league_2016-2017_2016-09-28-21-45Ludogorets1-3ParisSG_25.jpg
+    france_ligue-1_2016-2017_2016-09-16-21-45Caen0-6ParisSG_20.jpg
+    france_ligue-1_2016-2017_2016-10-28-21-45Lille0-1ParisSG_7.jpg
+    germany_bundesliga_2016-2017_2016-09-20-21-00Wolfsburg1-5Dortmund_22.jpg
+    italy_serie-a_2014-2015_2015-04-11-21-45Verona0-3Inter_8_0.jpg
+    italy_serie-a_2016-2017_2016-10-25-21-45Genoa3-0ACMilan_20.jpg
+    italy_serie-a_2016-2017_2017-03-04-17-00ASRoma1-2Napoli_9.jpg
+    spain_laliga_2015-2016_2015-09-12-17-00Espanyol0-6RealMadrid_13.jpg
+    spain_laliga_2015-2016_2016-04-09-17-00RealMadrid4-0Eibar_12.jpg
+    spain_laliga_2016-2017_2016-11-06-14-00RealMadrid3-0Leganes_7.jpg
+
+== test ==
+images: 2692 labels: 2692 images without label: 0 labels without image: 0
+extensions: {'.jpg': 2692}
+15 sample names (evenly spaced in sorted order):
+    england_epl_2014-2015_2015-05-17-18-00ManchesterUnited1-1Arsenal_0.jpg
+    england_epl_2015-2016_2015-10-03-19-30Chelsea1-3Southampton_35.jpg
+    england_epl_2016-2017_2016-09-24-14-30ManchesterUnited4-1Leicester_25.jpg
+    europe_uefa-champions-league_2014-2015_2014-11-04-20-00ZenitPetersburg1-2BayerLeverkusen_43.jpg
+    europe_uefa-champions-league_2014-2015_2015-05-05-21-45Juventus2-1RealMadrid_39_0.jpg
+    europe_uefa-champions-league_2015-2016_2016-04-05-21-45BayernMunich1-0Benfica_6.jpg
+    europe_uefa-champions-league_2016-2017_2017-05-02-21-45RealMadrid3-0Atl.Madrid_16.jpg
+    germany_bundesliga_2015-2016_2015-10-24-16-30BayernMunich4-0FCKoln_19_4.jpg
+    germany_bundesliga_2016-2017_2017-04-29-16-30Dortmund0-0FCKoln_0.jpg
+    italy_serie-a_2015-2016_2015-09-27-21-45Inter1-4Fiorentina_2.jpg
+    italy_serie-a_2016-2017_2017-02-25-20-00Napoli0-2Atalanta_13.jpg
+    spain_laliga_2014-2015_2015-04-18-21-00RealMadrid3-1Malaga_5.jpg
+    spain_laliga_2015-2016_2015-09-19-17-00RealMadrid1-0GranadaCF_3.jpg
+    spain_laliga_2015-2016_2016-05-08-18-00RealMadrid3-2Valencia_14_0.jpg
+    spain_laliga_2016-2017_2016-12-18-22-45Barcelona4-1Espanyol_16.jpg
+
+== matches ==
+train: distinct matches 290, names not matching the rule 0
+    images per match: min 1 median 50 max 97
+valid: distinct matches 55, names not matching the rule 0
+    images per match: min 16 median 49 max 78
+test: distinct matches 54, names not matching the rule 0
+    images per match: min 7 median 52 max 82
+matches in both train and valid: 0
+identical image file names in train and valid: 0
+matches in both train and test: 0
+identical image file names in train and test: 0
+matches in both valid and test: 0
+identical image file names in valid and test: 0
+leagues/seasons per split (first two '_' fields of the match id):
+    train {'england_epl_2014-2015': 4, 'england_epl_2015-2016': 35, 'england_epl_2016-2017': 29, 'europe_uefa-champions-league_2014-2015': 26, 'europe_uefa-champions-league_2015-2016': 35, 'europe_uefa-champions-league_2016-2017': 10, 'france_ligue-1_2014-2015': 1, 'france_ligue-1_2015-2016': 3, 'france_ligue-1_2016-2017': 26, 'germany_bundesliga_2014-2015': 5, 'germany_bundesliga_2015-2016': 8, 'germany_bundesliga_2016-2017': 9, 'italy_serie-a_2014-2015': 6, 'italy_serie-a_2015-2016': 3, 'italy_serie-a_2016-2017': 36, 'spain_laliga_2014-2015': 4, 'spain_laliga_2015-2016': 13, 'spain_laliga_2016-2017': 37}
+    valid {'england_epl_2014-2015': 1, 'england_epl_2015-2016': 2, 'england_epl_2016-2017': 6, 'europe_uefa-champions-league_2014-2015': 4, 'europe_uefa-champions-league_2015-2016': 4, 'europe_uefa-champions-league_2016-2017': 3, 'france_ligue-1_2016-2017': 6, 'germany_bundesliga_2015-2016': 2, 'germany_bundesliga_2016-2017': 5, 'italy_serie-a_2014-2015': 1, 'italy_serie-a_2015-2016': 2, 'italy_serie-a_2016-2017': 7, 'spain_laliga_2014-2015': 2, 'spain_laliga_2015-2016': 5, 'spain_laliga_2016-2017': 5}
+    test {'england_epl_2014-2015': 1, 'england_epl_2015-2016': 6, 'england_epl_2016-2017': 3, 'europe_uefa-champions-league_2014-2015': 4, 'europe_uefa-champions-league_2015-2016': 4, 'europe_uefa-champions-league_2016-2017': 4, 'france_ligue-1_2016-2017': 1, 'germany_bundesliga_2014-2015': 1, 'germany_bundesliga_2015-2016': 2, 'germany_bundesliga_2016-2017': 5, 'italy_serie-a_2014-2015': 1, 'italy_serie-a_2015-2016': 2, 'italy_serie-a_2016-2017': 7, 'spain_laliga_2014-2015': 3, 'spain_laliga_2015-2016': 5, 'spain_laliga_2016-2017': 5}
+
+== train only: sizes and boxes ==
+size distribution, random sample of 500 (seed 0): {'1920x1080': 161, '1280x720': 330, '854x480': 8, '704x576': 1}
+label files: 14368 empty label files: 0 malformed rows: 0
+boxes per class id: {0: 11189, 1: 199350}
+label files with >=1 class-0 (ball) box: 11181 (77.8%)
+class-0 boxes per file: {0: 3187, 1: 11173, 2: 8}
+boxes with zero or negative width/height: 0
+boxes with a coordinate or edge outside 0..1: 0
+ball width, source px: n 11189 p10 10.28 median 16.67 p90 31.53 min 4.01 max 229.61
+ball height, source px: n 11189 p10 10.16 median 16.40 p90 30.92 min 3.86 max 215.82
+ball width px at 640 long side: n 11189 p10 4.78 median 7.33 p90 13.90 min 2.01 max 114.81
+ball width px at 960 long side: n 11189 p10 7.16 median 10.99 p90 20.85 min 3.01 max 172.21

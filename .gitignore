@@ -1,0 +1,51 @@
+# Datasets, footage and run outputs are never committed (see DATA.md)
+data/
+runs/
+
+# Environments and local tool settings
+.venv/
+venv/
+.ultralytics/
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Model weights and exports
+*.pt
+*.pth
+*.onnx
+*.engine
+*.torchscript
+*.safetensors
+
+# Video and archives
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.webm
+*.zip
+*.tar
+*.tar.gz
+*.7z
+
+# Images (frames extracted anywhere in the tree) and label caches
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.gif
+*.cache
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# These stay trackable: data_manifest/, configs/, scripts/, docs/, DATA.md

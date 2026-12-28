@@ -1,0 +1,6 @@
+manifest: data_manifest/manifest.csv rows: 19786
+yaml: configs/h250.yaml
+train images  14368  distinct matches  290
+val   images   2726  distinct matches   55
+test  images   2692  distinct matches   54
+total images 19786  distinct matches 399

@@ -1,0 +1,9 @@
+video file: 117093.mp4
+file bytes: 304980773
+track vide: codec avc1 duration 239.040 s size 4096x1080 frames 5976 fps 25.0000 stts(first) [(5976, 3600)]
+track soun: codec mp4a duration 240.015 s
+annotation file: 117093.txt
+annotation rows: 131472
+annotated frames: 5976, frame range 0..5975
+distinct track ids: 22
+boxes per frame (distinct values): [22]

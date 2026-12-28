@@ -1,0 +1,11 @@
+# SoccerNet_v3_H250 (Zenodo record 7808511), labels used as downloaded.
+# Written by scripts/prepare_data.py. Do not edit by hand.
+# No `path` key: entries are relative to the folder of this file.
+# Checked with ultralytics 8.4.265 (check_det_dataset): resolves when given as an
+# absolute path, or as configs/h250.yaml with the project root as working directory.
+train: ../data/raw/soccernet_v3_h250/YOLO/train/images
+val: ../data/raw/soccernet_v3_h250/YOLO/valid/images
+test: ../data/raw/soccernet_v3_h250/YOLO/test/images
+names:
+  0: ball
+  1: player

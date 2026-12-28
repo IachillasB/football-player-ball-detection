@@ -1,0 +1,17 @@
+train images  14368  distinct matches  290
+val   images   2726  distinct matches   55
+test  images   2692  distinct matches   54
+match ids in more than one split: 0
+identical file names in more than one split: 0
+images on disk: 19786 manifest rows: 19786
+on disk, not in manifest: 0
+in manifest, not on disk: 0
+duplicate manifest rows: 0
+rows with an absolute or unexpected image path: 0
+rows whose split differs from the folder on disk: 0
+rows whose match_id does not follow from the file name: 0
+images without a label file: 0 label files without an image: 0
+images hashed (sha256 of file bytes): 19786 missing files: 0
+groups of identical bytes across splits: 0
+groups of identical bytes inside one split (not an error): 11 by split: {'train': 10, 'val': 1, 'test': 0}
+OK: manifest equals the folders on disk; no leakage found by match id, file name or exact image bytes
