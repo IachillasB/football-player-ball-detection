@@ -181,12 +181,29 @@ class Recorder:
         monkeypatch.setattr(ev, "model_class_ids", lambda model: set(self.model_classes))
         monkeypatch.setattr(ev, "load_model", lambda w: (
             "model", {"end2end": self.end2end, "head": "ordinary head followed by NMS"}))
-        monkeypatch.setattr(ev, "environment", lambda device: {"device": "cpu"})
+        monkeypatch.setattr(ev, "environment", lambda device, **k: {"device": "cpu"})
+        monkeypatch.setattr(ev, "run_model_supervised", self.in_this_process)
         monkeypatch.setattr(ev, "predict_folder", self.predict)
         monkeypatch.setattr(ev, "load_split_labels", self.labels)
         monkeypatch.setattr(ev, "average_precision", self.ap)
 
-    def predict(self, model, folder, class_map, detect, conf, batch, device):
+    def in_this_process(self, cfg, config_path, name, mode, device, workdir, part, out=None):
+        """Stands in for the process of one model: same steps, same retries, no process."""
+        events = []
+        for attempt in range(1, cfg["max_attempts"] + 1):
+            thresholds = None if mode == "val" else \
+                json.loads((Path(out) / "STARTED.json").read_text())["thresholds"]
+            try:
+                ev.model_step(cfg, name, mode, device, workdir, part, out, thresholds)
+                break
+            except Exception as e:
+                events.append({"model": name, "attempt": attempt, "what": "crashed",
+                               "exit_code": 1,
+                               "out_of_memory_in_log": "out of memory" in str(e)})
+        self.attempts = getattr(self, "attempts", 0) + attempt
+        return events
+
+    def predict(self, model, folder, class_map, detect, conf, device, beat=None):
         split = {"valid": "val"}.get(Path(folder).parent.name, Path(folder).parent.name)
         started = (self.tmp / "test-run" / "STARTED.json").exists()
         self.calls.append(("predict", split, started))
@@ -198,7 +215,7 @@ class Recorder:
     def labels(self, folder, sizes, names):
         return {k: [("ball", 0, 0, 10, 10), ("player", 100, 100, 140, 180)] for k in sizes}
 
-    def ap(self, model, data, split, detect, conf, batch, device, classes, workdir):
+    def ap(self, model, data, split, detect, conf, batch, device, classes, workdir, beat=None):
         self.calls.append(("ap", split, conf, detect["iou"], detect["max_det"]))
         if getattr(self, "ap_fails", False):
             raise FileNotFoundError("'test:' images not found")
@@ -237,7 +254,9 @@ def test_the_test_run_records_itself_before_reading_and_cannot_be_repeated(
     out = tmp_path / "test-run"
     result = json.loads((out / "test_result.json").read_text())
     final = result["models"]["final"]
-    assert result["git_commit"] == "c0ffee" and "finished_utc" in result
+    assert result["git_commit"] == "c0ffee" and result["finished_utc"]
+    assert result["interruptions"] == [] and result["unfinished"] == []
+    assert final["images_per_predict_call"] == 1 and final["complete"] is True
     assert final["counts_at_validation_thresholds"]["ball"]["threshold"] == 0.2
     assert final["counts_at_validation_thresholds"]["ball"]["IoU 0.5"]["fp"] == 4
     assert final["ap"]["0"]["ap50"] == 0.5 and final["ap_status"] == "ok"
@@ -256,15 +275,121 @@ def test_the_test_run_records_itself_before_reading_and_cannot_be_repeated(
 
 def test_a_crashed_test_run_still_counts_as_the_one_run(monkeypatch, tmp_path):
     rec, cfg = ready(monkeypatch, tmp_path)
+    good = rec.predict
 
     def crash(*args):
-        raise RuntimeError("out of memory")
+        raise RuntimeError("CUDA out of memory at " + "/ho" + "me/somebody/x")
     monkeypatch.setattr(ev, "predict_folder", crash)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ev.EvalError) as e:
         ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
-    assert (tmp_path / "test-run" / "STARTED.json").exists()
+    assert "did not finish for: final" in str(e.value) and rec.attempts == 3
+    out = tmp_path / "test-run"
+    result = json.loads((out / "test_result.json").read_text())
+    assert result["finished_utc"] is None and result["unfinished"] == ["final"]
+    assert [i["attempt"] for i in result["interruptions"]] == [1, 2, 3]
+    assert all(i["out_of_memory_in_log"] for i in result["interruptions"])
+    assert "somebody" not in (out / "test_result.json").read_text()
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    assert "already been used" in str(e.value)
+
+    # the interrupted run can be finished, and only that
+    monkeypatch.setattr(ev, "predict_folder", good)
+    report = ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                         continue_reason="process crashed three times")
+    assert report["finished_utc"] and report["unfinished"] == []
+    assert report["continuations"][0]["reason"] == "process crashed three times"
+    assert len(report["interruptions"]) == 3 and report["models"]["final"]["ap_status"] == "ok"
+    assert not (tmp_path / "test-run-2").exists()
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                    continue_reason="again")
+    assert "nothing to continue" in str(e.value)
+
+
+def test_a_run_is_not_continued_while_a_model_process_still_shows_life(monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    good = rec.predict
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("stopped")
+    monkeypatch.setattr(ev, "predict_folder", crash)
     with pytest.raises(ev.EvalError):
         ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    monkeypatch.setattr(ev, "predict_folder", good)
+    beat = tmp_path / "work" / "heartbeat_test_final.txt"
+    beat.parent.mkdir(exist_ok=True)
+    beat.write_text("1.0\n")
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                    continue_reason="x")
+    assert "signs of life" in str(e.value) and rec.calls == []
+    assert not (tmp_path / "test-run" / "CONTINUED.json").exists()
+    beat.write_text("ended failed\n")
+    assert ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                       continue_reason="x")["finished_utc"]
+
+
+def test_a_finished_model_is_not_scored_again_when_a_run_is_continued(monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    cfg["models"]["other"] = dict(cfg["models"]["final"])
+    t = json.loads(Path(cfg["thresholds_file"]).read_text())
+    t["other"] = t["final"]
+    ev.write_json(cfg["thresholds_file"], t)
+    good, seen = rec.predict, []
+
+    def second_model_crashes(*args, **kwargs):
+        seen.append(1)
+        if len(seen) >= 2:
+            raise RuntimeError("stopped")
+        return good(*args, **kwargs)
+    monkeypatch.setattr(ev, "predict_folder", second_model_crashes)
+    with pytest.raises(ev.EvalError):
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    out = tmp_path / "test-run"
+    first = (out / "part_final.json").read_bytes()
+    result = json.loads((out / "test_result.json").read_text())
+    assert result["unfinished"] == ["other"] and "final" in result["models"]
+    monkeypatch.setattr(ev, "predict_folder", good)
+    before = len(rec.calls)
+    report = ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                         continue_reason="second model crashed")
+    assert [c[0] for c in rec.calls[before:]] == ["predict", "ap"]
+    assert (out / "part_final.json").read_bytes() == first
+    assert set(report["models"]) == {"final", "other"} and report["finished_utc"]
+
+
+@pytest.mark.parametrize("case", ["commit", "thresholds", "config", "no_run", "both_reasons"])
+def test_a_run_is_continued_only_with_nothing_changed(monkeypatch, tmp_path, case):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    good = rec.predict
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("stopped")
+    kwargs = {"continue_reason": "x"}
+    if case != "no_run":
+        monkeypatch.setattr(ev, "predict_folder", crash)
+        with pytest.raises(ev.EvalError):
+            ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+        monkeypatch.setattr(ev, "predict_folder", good)
+    if case == "commit":
+        monkeypatch.setattr(ev, "git_state", lambda: ("beef", []))
+    if case == "thresholds":
+        t = json.loads(Path(cfg["thresholds_file"]).read_text())
+        t["final"]["ball"] = 0.5
+        ev.write_json(cfg["thresholds_file"], t)
+    if case == "config":
+        monkeypatch.setattr(ev, "sha256", lambda path: "other")
+    if case == "both_reasons":
+        kwargs["rerun_reason"] = "y"
+    before = len(rec.calls)
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"), **kwargs)
+    text = {"commit": "git_commit changed", "thresholds": "thresholds changed",
+            "config": "config_sha256", "no_run": "no started test run",
+            "both_reasons": "give one of them"}[case]
+    assert text in str(e.value), str(e.value)
+    assert len(rec.calls) == before and not (tmp_path / "test-run-2").exists()
 
 
 @pytest.mark.parametrize("case", ["dirty", "uncommitted", "no_thresholds", "weights_changed"])
@@ -398,12 +523,14 @@ def test_counts_survive_a_failure_in_the_ap_step(monkeypatch, tmp_path):
     rec.ap_fails = True
     with pytest.raises(ev.EvalError) as e:
         ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
-    assert "AP failed for: final" in str(e.value)
+    assert "did not finish for: final" in str(e.value)
     result = json.loads((tmp_path / "test-run" / "test_result.json").read_text())
     final = result["models"]["final"]
     assert final["counts_at_validation_thresholds"]["ball"]["IoU 0.5"]["tp"] == 4
-    assert final["ap"] is None and final["ap_status"].startswith("FAILED: FileNotFoundError")
-    assert "finished_utc" in result
+    assert final["ap"] is None and final["ap_status"] == "FAILED: FileNotFoundError"
+    assert final["complete"] is False and result["finished_utc"] is None
+    assert [c[0] for c in rec.calls].count("predict") == 1      # counted once, AP tried 3 times
+    assert [c[0] for c in rec.calls].count("ap") == 3
 
 
 def test_test_runs_on_disk_are_found_in_any_folder_but_not_in_data(tmp_path):
@@ -418,8 +545,184 @@ def test_test_runs_on_disk_are_found_in_any_folder_but_not_in_data(tmp_path):
 def test_only_the_test_command_can_reach_the_test_folder():
     """run_val and the clip code never name the test split."""
     import inspect
-    for fn in (ev.run_val, ev.run_clip, ev.score_clip, ev.sensitivity):
+    for fn in (ev.run_val, ev.run_clip, ev.score_clip, ev.sensitivity, ev.model_step,
+               ev.run_model_supervised, ev.supervise):
         assert '"test"' not in inspect.getsource(fn)
+
+
+def write_config_file(tmp_path, cfg):
+    path = tmp_path / "eval.json"
+    path.write_text(json.dumps({k: v for k, v in cfg.items()}))
+    return str(path)
+
+
+def test_the_process_of_one_model_reads_the_test_folder_only_inside_a_started_run(
+        monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    config = write_config_file(tmp_path, cfg)
+    out = tmp_path / "test-run"
+    part = str(out / "part_final.json")
+    for mode, out_dir in (("test", None), ("test", str(out)), ("train", str(out))):
+        with pytest.raises(ev.EvalError) as e:
+            ev.model_child(config, "final", mode, "cpu", str(tmp_path / "work"), part,
+                           out_dir=out_dir)
+        assert "only inside a test run" in str(e.value)
+    out.mkdir()
+    ev.write_json(str(out / "STARTED.json"), {"git_commit": "other", "thresholds": {}})
+    with pytest.raises(ev.EvalError) as e:
+        ev.model_child(config, "final", "test", "cpu", str(tmp_path / "work"), part,
+                       out_dir=str(out))
+    assert "another commit" in str(e.value) and rec.calls == []
+
+    # Audit 7, problem 1: inside a started run, only with exactly what the run recorded.
+    started = {"git_commit": "c0ffee", "config_file": ev.rel(config),
+               "config_sha256": ev.sha256(config),
+               "thresholds": json.loads(Path(cfg["thresholds_file"]).read_text())}
+    ev.write_json(str(out / "STARTED.json"), started)
+    other = tmp_path / "eval_copy.json"
+    other.write_text(Path(config).read_text().replace('"imgsz": 640', '"imgsz": 320'))
+    cases = [
+        (dict(config=str(other)), {}, "not the config file"),
+        (dict(part=str(out / "part_peek.json")), {}, "its own file"),
+        (dict(part=str(tmp_path / "part_final.json")), {}, "its own file"),
+        ({}, {"dirty": ["evaluate.py"]}, "uncommitted"),
+        ({}, {"loose": ["eval.json"]}, "uncommitted"),
+        (dict(name="other"), {}, "no model"),
+    ]
+    for change, state, text in cases:
+        monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", state.get("dirty", [])))
+        rec.loose = state.get("loose", [])
+        with pytest.raises(ev.EvalError) as e:
+            ev.model_child(change.get("config", config), change.get("name", "final"), "test",
+                           "cpu", str(tmp_path / "work"), change.get("part", part),
+                           out_dir=str(out))
+        assert text in str(e.value), str(e.value)
+        assert rec.calls == [] and sorted(p.name for p in out.iterdir()) == ["STARTED.json"]
+    monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", []))
+    rec.loose = []
+    ev.model_child(config, "final", "test", "cpu", str(tmp_path / "work"), part,
+                   out_dir=str(out))
+    assert rec.calls[0][:2] == ("predict", "test") and (out / "part_final.json").exists()
+    rec.calls.clear()
+    ev.model_child(config, "final", "val", "cpu", str(tmp_path / "work"),
+                   str(tmp_path / "work" / "v.json"))
+    assert {c[1] for c in rec.calls} == {"val"}
+
+
+# --- the supervisor: real processes, no Ultralytics ---------------------------
+
+def child_script(tmp_path, body):
+    script = tmp_path / "child.py"
+    script.write_text("import sys, time\nbeat = sys.argv[1]\n" + body)
+    return script
+
+
+@pytest.mark.parametrize("body, outcome, oom", [
+    ("print('fine')\n", "ok", False),
+    ("print('CUDA out of memory')\nsys.exit(3)\n", "crashed", True),
+    ("print('working')\nsys.stdout.flush()\ntime.sleep(60)\n", "hung", False),
+    ("for k in range(6):\n    open(beat, 'w').write(str(k))\n    time.sleep(0.5)\n", "ok", False),
+])
+def test_the_supervisor_tells_ok_crashed_and_hung_apart(tmp_path, body, outcome, oom):
+    import sys
+    import time
+    beat = str(tmp_path / "beat.txt")
+    script = child_script(tmp_path, body)
+    start = time.time()
+    got, detail = ev.supervise([sys.executable, str(script), beat], beat, 1.5,
+                               str(tmp_path / "log.txt"), poll_s=0.2)
+    assert got == outcome and detail["out_of_memory_in_log"] is oom
+    assert time.time() - start < 20                      # a hang is ended, not waited out
+    if outcome == "hung":
+        assert detail["exit_code"] is None and detail["seconds_without_progress"] >= 1
+    if outcome == "crashed":
+        assert detail["exit_code"] == 3
+
+
+@pytest.mark.parametrize("word, outcome", [("ok", "ok"), ("failed", "crashed")])
+def test_a_process_that_reports_its_end_but_does_not_exit_is_stopped(tmp_path, word, outcome):
+    """What happened in training: the error was raised, then the process stayed alive."""
+    import sys
+    import time
+    beat = str(tmp_path / "beat.txt")
+    script = child_script(tmp_path, "open(beat, 'w').write('ended %s\\n')\ntime.sleep(60)\n" % word)
+    start = time.time()
+    got, detail = ev.supervise([sys.executable, str(script), beat], beat, 30,
+                               str(tmp_path / "log.txt"), poll_s=0.2, exit_grace_s=1.0)
+    assert got == outcome and detail["did_not_exit_and_was_stopped"] is True
+    assert detail["exit_code"] is None and time.time() - start < 20
+
+
+def test_the_child_reports_its_end_also_when_it_fails(monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    config = write_config_file(tmp_path, cfg)
+    beat = tmp_path / "beat.txt"
+    ev.model_child(config, "final", "val", "cpu", str(tmp_path / "work"),
+                   str(tmp_path / "work" / "v.json"), heartbeat=str(beat))
+    assert beat.read_text() == "ended ok\n"
+    rec.ap_fails = True
+    with pytest.raises(FileNotFoundError):
+        ev.model_child(config, "final", "val", "cpu", str(tmp_path / "work"),
+                       str(tmp_path / "work" / "w.json"), heartbeat=str(beat))
+    assert beat.read_text() == "ended failed\n"
+
+
+def test_a_model_is_tried_again_after_a_hang_and_the_attempts_are_recorded(
+        monkeypatch, tmp_path):
+    """First attempt hangs after its counts, the second finishes: one interruption."""
+    import sys
+    cfg = eval_config(tmp_path, hang_timeout_s=30, max_attempts=3)
+    cfg["hang_timeout_s"] = 1.5
+    part = tmp_path / "part.json"
+    script = child_script(tmp_path, (
+        "import json, os\npart = %r\n"
+        "if os.path.exists(part):\n"
+        "    json.dump({'complete': True}, open(part, 'w'))\n"
+        "else:\n"
+        "    json.dump({'complete': False}, open(part, 'w'))\n"
+        "    time.sleep(60)\n") % str(part))
+    real = ev.subprocess.Popen
+    monkeypatch.setattr(ev.subprocess, "Popen", lambda cmd, **k: real(
+        [sys.executable, str(script), cmd[cmd.index("--heartbeat") + 1]], **k))
+    events = ev.run_model_supervised(cfg, "configs/eval.json", "final", "val", "cpu",
+                                     str(tmp_path / "work"), str(part))
+    assert [(e["attempt"], e["what"]) for e in events] == [(1, "hung")]
+    assert json.loads(part.read_text())["complete"] is True
+
+
+def test_an_error_note_never_holds_the_message():
+    note = ev.error_note(RuntimeError("CUDA out of memory. Tried " + "/ho" + "me/somebody/file"))
+    assert note == "RuntimeError (out of memory)"
+    assert ev.error_note(ValueError("bad /path")) == "ValueError"
+
+
+def test_prediction_is_one_image_per_call(monkeypatch, tmp_path):
+    for name in ("a_1.jpg", "a_2.jpg", "b_1.jpg"):
+        (tmp_path / name).write_bytes(b"x")
+    calls, beats = [], []
+
+    class Boxes:
+        cls, conf, xyxy = [0], [0.5], [[1.0, 2.0, 3.0, 4.0]]
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self
+
+    class Result:
+        boxes, orig_shape = Boxes(), (360, 640)
+
+    class Model:
+        def predict(self, source, **kwargs):
+            calls.append((source, kwargs))
+            return [Result()]
+    preds, sizes = ev.predict_folder(Model(), str(tmp_path), {0: "ball", 1: "player"}, DETECT,
+                                     0.01, "cpu", lambda: beats.append(1))
+    assert len(calls) == 3 and all(isinstance(c[0], str) for c in calls)
+    assert calls[0][1]["iou"] == 0.7 and calls[0][1]["max_det"] == 300
+    assert len(beats) == 3 and sizes["a_1"] == (640, 360)
+    assert preds["b_1"][0][0] == "ball"
 
 
 # --- the labelled clip -------------------------------------------------------
@@ -674,18 +977,27 @@ def test_the_labelling_tool_has_size_buttons_and_lets_altgr_through():
 
 def test_counts_are_on_disk_before_ap_starts(monkeypatch, tmp_path):
     """A hard stop during AP (here an interrupt, which no handler catches) must find
-    the counts of that model already written."""
+    the counts of that model already written, and a continued run must keep them."""
     rec, cfg = ready(monkeypatch, tmp_path)
+    good = rec.ap
 
-    def killed(*args):
+    def killed(*args, **kwargs):
         raise KeyboardInterrupt()
     monkeypatch.setattr(ev, "average_precision", killed)
     with pytest.raises(KeyboardInterrupt):
         ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
-    result = json.loads((tmp_path / "test-run" / "test_result.json").read_text())
-    final = result["models"]["final"]
+    out = tmp_path / "test-run"
+    assert not (out / "test_result.json").exists()
+    final = json.loads((out / "part_final.json").read_text())
     assert final["counts_at_validation_thresholds"]["player"]["IoU 0.5"]["tp"] == 4
-    assert final["ap"] is None and "finished_utc" not in result
+    assert final["ap"] is None and final["complete"] is False
+    monkeypatch.setattr(ev, "average_precision", good)
+    before = len(rec.calls)
+    report = ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                         continue_reason="stopped by hand during AP")
+    assert [c[0] for c in rec.calls[before:]] == ["ap"]         # not predicted again
+    assert report["models"]["final"]["counts_at_validation_thresholds"] == \
+        final["counts_at_validation_thresholds"]
 
 
 @pytest.mark.parametrize("folder, text", [

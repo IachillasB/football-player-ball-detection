@@ -30,6 +30,13 @@ test  The test set is used ONCE. This command starts only if
       --rerun-reason, goes to the next free folder and leaves the first where it is.
       The counts of a model are on disk before its AP is computed, and a failure in
       the AP step is recorded without losing them.
+      Every model runs in a process of its own, watched through a heartbeat file. A
+      process that crashes, falls silent or does not exit is stopped and started
+      again (max_attempts); it keeps what was saved. Each interruption is written into
+      the result. If the run still does not finish, or the whole session is cut off,
+      `--continue-reason "..."` finishes that same run: same commit, config and
+      thresholds, only the unfinished models. That is not a second test run; anything
+      changed makes it one (--rerun-reason).
       `--check-only` runs all of these checks and stops: it claims nothing and reads
       no test image or label. Use it to rehearse; see docs/test-procedure.md.
       Nothing is chosen from a test result: all models of the config are scored in the
@@ -73,6 +80,7 @@ MATCH_RE = re.compile(r"^(.*?)_\d+(?:_\d+)?$")     # same rule as scripts/check_
 IMG_EXT = {".jpg", ".jpeg", ".png"}
 DETECT_KEYS = ("imgsz", "iou", "max_det", "agnostic_nms", "precision")
 EVAL_KEYS = {"description", "data", "detect", "predict_conf", "ap_conf", "batch",
+             "hang_timeout_s", "max_attempts",
              "thresholds_file", "val_out", "test_out", "models"}
 MODEL_KEYS = {"weights", "class_map", "detect", "ap_data", "ap_classes", "note"}
 RULES = (("iou", 0.5), ("iou", 0.3))
@@ -102,10 +110,12 @@ def read_json(path):
 
 
 def write_json(path, data):
+    """Write through a temporary file, so that a crash never leaves half a file."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
+    os.replace(path + ".tmp", path)
 
 
 def match_id(stem):
@@ -183,6 +193,7 @@ def check_eval_config(cfg):
         if key not in cfg:
             raise EvalError("the evaluation config needs %r" % key)
     full = {"predict_conf": 0.01, "ap_conf": 0.001, "batch": 16,
+            "hang_timeout_s": 300, "max_attempts": 3,
             "thresholds_file": "configs/eval_thresholds.json",
             "val_out": "docs/val-run", "test_out": "docs/test-run", **cfg}
     missing = [k for k in DETECT_KEYS if k not in cfg["detect"]]
@@ -194,6 +205,8 @@ def check_eval_config(cfg):
     if full["predict_conf"] > min(mt.GRID):
         raise EvalError("predict_conf must not be above %s, the lowest threshold tried"
                         % min(mt.GRID))
+    if full["hang_timeout_s"] < 30 or not 1 <= full["max_attempts"] <= 5:
+        raise EvalError("hang_timeout_s must be at least 30 and max_attempts 1 to 5")
     if not cfg["models"]:
         raise EvalError("no model in the evaluation config")
     models = {}
@@ -321,27 +334,51 @@ def model_class_ids(model):
     return set(int(i) for i in model.names)
 
 
-def predict_folder(model, folder, class_map, detect, conf, batch, device):
+class Beat:
+    """Sign of life for the supervising process: a file rewritten every few seconds."""
+    def __init__(self, path=None, every=2.0):
+        self.path, self.every, self.last = path, every, 0.0
+
+    def __call__(self, *_, force=False):
+        now = time.time()
+        if self.path and (force or now - self.last >= self.every):
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write("%.1f\n" % now)
+            self.last = now
+
+    def end(self, ok):
+        """Say that the work is over. If the process is still alive a minute later, the
+        supervisor stops it: after a CUDA error a process has refused to exit here."""
+        if self.path:
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write("ended %s\n" % ("ok" if ok else "failed"))
+
+
+def predict_folder(model, folder, class_map, detect, conf, device, beat=None):
     """Predict every image of a folder. Returns (preds, sizes): both keyed by file stem.
 
     preds[stem] = [(cls name, conf, x1, y1, x2, y2)], sizes[stem] = (width, height).
+
+    One image per call, as infer.py does with video frames: with several images of
+    different sizes in one call Ultralytics pads them to a common square, which is not
+    what a single frame gets, and one image is also the smallest load on the GPU.
     """
     files = list_images(folder)
     preds, sizes = {}, {}
-    for start in range(0, len(files), batch):
-        chunk = [os.path.join(folder, f) for f in files[start:start + batch]]
-        results = model.predict(
-            chunk, imgsz=detect["imgsz"], conf=conf, iou=detect["iou"],
+    for name in files:
+        result = model.predict(
+            os.path.join(folder, name), imgsz=detect["imgsz"], conf=conf, iou=detect["iou"],
             max_det=detect["max_det"], agnostic_nms=detect["agnostic_nms"],
             classes=sorted(class_map), quantize=detect["precision"] if device != "cpu" else 32,
-            device=device, verbose=False)
-        for path, result in zip(chunk, results):
-            stem = os.path.splitext(os.path.basename(path))[0]
-            boxes = result.boxes.cpu().numpy()
-            objects = pp.map_classes(
-                ((c, s, *b) for c, s, b in zip(boxes.cls, boxes.conf, boxes.xyxy)), class_map)
-            preds[stem] = [(o["cls"], o["conf"], *o["xyxy"]) for o in objects]
-            sizes[stem] = (int(result.orig_shape[1]), int(result.orig_shape[0]))
+            device=device, verbose=False)[0]
+        stem = os.path.splitext(name)[0]
+        boxes = result.boxes.cpu().numpy()
+        objects = pp.map_classes(
+            ((c, s, *b) for c, s, b in zip(boxes.cls, boxes.conf, boxes.xyxy)), class_map)
+        preds[stem] = [(o["cls"], o["conf"], *o["xyxy"]) for o in objects]
+        sizes[stem] = (int(result.orig_shape[1]), int(result.orig_shape[0]))
+        if beat:
+            beat()
     return preds, sizes
 
 
@@ -357,13 +394,20 @@ def load_split_labels(folder, sizes, names):
     return gts
 
 
-def average_precision(model, data_yaml, split, detect, conf, batch, device, classes, workdir):
-    """AP50 and AP50-95 per class from Ultralytics validation. Returns {name: {...}}."""
+def average_precision(model, data_yaml, split, detect, conf, batch, device, classes, workdir,
+                      beat=None):
+    """AP50 and AP50-95 per class from Ultralytics validation. Returns {name: {...}}.
+
+    workers=0: images are loaded in this process, so that nothing is left behind if
+    the process has to be stopped.
+    """
+    if beat:
+        model.add_callback("on_val_batch_end", beat)
     result = model.val(
         data=resolve(data_yaml), split=split, imgsz=detect["imgsz"], conf=conf,
         iou=detect["iou"], max_det=detect["max_det"], agnostic_nms=detect["agnostic_nms"],
         quantize=detect["precision"] if device != "cpu" else 32, batch=batch, device=device,
-        classes=classes, plots=False, save_json=False, verbose=False,
+        classes=classes, plots=False, save_json=False, verbose=False, workers=0,
         project=workdir, name="ap_%s" % split, exist_ok=True)
     box = result.box
     out = {}
@@ -404,14 +448,16 @@ def write_predictions(folder, name, preds):
     return files
 
 
-def environment(device):
+def environment(device, with_device_name=False):
     import torch
     import ultralytics
 
-    on_gpu = device != "cpu"
-    return {"device": torch.cuda.get_device_name(0) if on_gpu else (platform.processor() or "cpu"),
-            "torch": torch.__version__, "ultralytics": ultralytics.__version__,
-            "python": platform.python_version()}
+    env = {"torch": torch.__version__, "ultralytics": ultralytics.__version__,
+           "python": platform.python_version()}
+    if with_device_name:      # only in the process that does the work: this starts CUDA
+        env["device"] = (torch.cuda.get_device_name(0) if device != "cpu"
+                         else (platform.processor() or "cpu"))
+    return env
 
 
 def pick_device(asked):
@@ -426,51 +472,209 @@ def pick_device(asked):
 # val: thresholds on validation
 # ---------------------------------------------------------------------------
 
-def run_val(cfg, config_path, device, workdir):
+def error_note(e):
+    """What is written into a committed result about an error: its type, and whether it
+    was out of memory. Never the message, which can hold paths of the machine."""
+    text = "%s %s" % (type(e).__name__, e)
+    return type(e).__name__ + (" (out of memory)" if "out of memory" in text.lower() else "")
+
+
+def model_step(cfg, name, mode, device, workdir, part_path, out_dir=None, thresholds=None,
+               beat=None):
+    """One model on one split: predict, count, then AP. Writes `part_path` as it goes.
+
+    mode "val" reads the validation folder and chooses thresholds; any other mode is
+    the test run and reads the test folder at the thresholds given. Can be called again
+    after a crash or a hang: counts that are already in `part_path` are kept and only
+    what is missing is done. Returns the entry; raises if the AP step fails.
+    """
+    beat = beat or Beat()
+    m = cfg["models"][name]
+    on_val = mode == "val"
     folders, names = split_folders(cfg["data"])
+    folder = folders["val"] if on_val else folders[mode]
+    weights = resolve(m["weights"])
+    entry = read_json(part_path) if os.path.exists(part_path) else {}
+    model, head = load_model(weights)
+    beat(force=True)
+    counts_key = "counts_at_chosen_thresholds" if on_val else "counts_at_validation_thresholds"
+    if counts_key not in entry:
+        class_map = pp.parse_class_map(m["class_map"])
+        preds, sizes = predict_folder(model, folder, class_map, m["detect"],
+                                      cfg["predict_conf"], device, beat)
+        gts = load_split_labels(folder, sizes, names)
+        entry = {"weights": rel(weights), "weights_sha256": sha256(weights),
+                 "detect": m["detect"], **head, "images": len(sizes),
+                 "matches": len({match_id(s) for s in sizes}),
+                 "predict_conf": cfg["predict_conf"], "images_per_predict_call": 1,
+                 "environment": environment(device, with_device_name=True)}
+        if on_val:
+            chosen, curves = {}, {}
+            for cls in pp.CLASSES:
+                matching = mt.match_class(preds, gts, cls, ("iou", 0.5))
+                conf, counts, curve = mt.choose_conf(matching)
+                if counts["tp"] == 0:
+                    print("WARNING: %s: no %s was found on validation at any threshold; the "
+                          "threshold %.2f is the lowest of the grid, not a choice"
+                          % (name, cls, conf))
+                chosen[cls] = conf
+                curves[cls] = [[c, f] for c, f in curve]
+            entry["thresholds"] = chosen
+            entry["f1_by_threshold"] = curves
+        else:
+            chosen = {cls: thresholds[name][cls] for cls in pp.CLASSES}
+            entry["prediction_files"] = write_predictions(out_dir, name, preds)
+        entry[counts_key] = score(preds, gts, chosen)
+        entry.update(ap=None, ap_status="not asked (no ap_data)" if not m.get("ap_data")
+                     else "not done yet", complete=not m.get("ap_data"))
+        write_json(part_path, entry)             # the counts are on disk before AP starts
+        beat(force=True)
+    if m.get("ap_data") and entry.get("ap_status") != "ok":
+        entry["ap_conf"], entry["ap_batch"] = cfg["ap_conf"], cfg["batch"]
+        try:
+            entry["ap"] = average_precision(model, m["ap_data"], "val" if on_val else mode,
+                                            m["detect"], cfg["ap_conf"], cfg["batch"], device,
+                                            m.get("ap_classes"), workdir, beat)
+        except Exception as e:                   # keep the counts, record the failure
+            entry["ap_status"] = "FAILED: " + error_note(e)
+            write_json(part_path, entry)
+            raise
+        entry["ap_status"], entry["complete"] = "ok", True
+        write_json(part_path, entry)
+    return entry
+
+
+def kill_tree(process):
+    """Stop a process and everything it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                       capture_output=True, text=True)
+    else:
+        process.kill()
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def read_end_marker(heartbeat):
+    try:
+        with open(heartbeat, encoding="utf-8") as f:
+            text = f.read(40)
+    except OSError:
+        return None
+    return text.split()[1] if text.startswith("ended ") and len(text.split()) > 1 else None
+
+
+def supervise(cmd, heartbeat, timeout_s, log_path, poll_s=2.0, exit_grace_s=60.0):
+    """Run `cmd` and watch its heartbeat file. Returns (outcome, detail).
+
+    outcome: "ok" (ended well), "crashed" (ended badly) or "hung" (no heartbeat for
+    `timeout_s` seconds; the process and its children are then stopped). On this
+    project's GPU, processes raised a CUDA out-of-memory error and then stayed alive
+    without doing anything, so the exit code alone cannot be waited for. For that case
+    the process writes "ended ok" or "ended failed" into the heartbeat file when its
+    work is over; if it is still alive `exit_grace_s` seconds later it is stopped, and
+    the outcome is what it reported.
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+    Beat(heartbeat)(force=True)
+    with open(log_path, "ab") as log:
+        process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
+        outcome, silent, stopped_at_exit = None, 0.0, False
+        while outcome is None:
+            try:
+                code = process.wait(timeout=poll_s)
+                outcome = "ok" if code == 0 else "crashed"
+            except subprocess.TimeoutExpired:
+                silent = time.time() - os.path.getmtime(heartbeat)
+                ended = read_end_marker(heartbeat)
+                if ended and silent > exit_grace_s:
+                    kill_tree(process)
+                    outcome, stopped_at_exit = ("ok" if ended == "ok" else "crashed"), True
+                elif not ended and silent > timeout_s:
+                    kill_tree(process)
+                    outcome = "hung"
+    with open(log_path, "rb") as log:
+        log.seek(max(0, os.path.getsize(log_path) - 20000))
+        tail = log.read().decode("utf-8", "replace").lower()
+    detail = {"exit_code": None if outcome == "hung" or stopped_at_exit else process.returncode,
+              "out_of_memory_in_log": "out of memory" in tail}
+    if stopped_at_exit:
+        detail["did_not_exit_and_was_stopped"] = True
+    if outcome == "hung":
+        detail["seconds_without_progress"] = int(silent)
+    return outcome, detail
+
+
+def run_model_supervised(cfg, config_path, name, mode, device, workdir, part_path,
+                         out_dir=None):
+    """Run model_step in a process of its own, up to `max_attempts` times.
+
+    A process of its own gives every model a fresh GPU state and lets a hang be ended.
+    A new attempt keeps what the earlier one saved (model_step). Returns the list of
+    attempts that did not end well; it is written into the result.
+    """
+    events = []
+    heartbeat = os.path.join(workdir, "heartbeat_%s_%s.txt" % (mode, name))
+    log_path = os.path.join(workdir, "log_%s_%s.txt" % (mode, name))
+    cmd = [sys.executable, os.path.join(ROOT, "evaluate.py"), "_model", "--mode", mode,
+           "--config", os.path.abspath(config_path), "--name", name, "--part", part_path,
+           "--heartbeat", heartbeat, "--workdir", workdir, "--device", str(device)]
+    if out_dir:
+        cmd += ["--out", out_dir]
+    for attempt in range(1, cfg["max_attempts"] + 1):
+        outcome, detail = supervise(cmd, heartbeat, cfg["hang_timeout_s"], log_path)
+        done = outcome == "ok" and is_complete(part_path)
+        if not done or detail.get("did_not_exit_and_was_stopped"):
+            what = "finished, then did not exit" if done else \
+                outcome if outcome != "ok" else "ended without a result"
+            events.append({"model": name, "attempt": attempt, "what": what, **detail})
+            print("%s: attempt %d %s%s" % (name, attempt, what, ", out of memory in the log"
+                                           if detail["out_of_memory_in_log"] else ""))
+        if done:
+            break
+    return events
+
+
+def is_complete(part_path):
+    return os.path.exists(part_path) and bool(read_json(part_path).get("complete"))
+
+
+def run_val(cfg, config_path, device, workdir):
+    """Validation can be repeated at will, so every run starts from nothing."""
     commit, dirty = git_state()
+    parts = os.path.join(workdir, "val_parts")
+    os.makedirs(parts, exist_ok=True)
+    for old in os.listdir(parts):
+        os.remove(os.path.join(parts, old))
     thresholds_out = {}
     report = {"split": "val", "command": "evaluate.py val", "git_commit": commit,
               "uncommitted_tracked_files": dirty, "config_file": rel(config_path),
-              "environment": environment(device), "models": {}}
+              "environment": environment(device), "interruptions": [], "models": {}}
+    unfinished = []
     for name, m in cfg["models"].items():
-        weights = resolve(m["weights"])
-        model, head = load_model(weights)
-        class_map = pp.parse_class_map(m["class_map"])
-        preds, sizes = predict_folder(model, folders["val"], class_map, m["detect"],
-                                      cfg["predict_conf"], cfg["batch"], device)
-        gts = load_split_labels(folders["val"], sizes, names)
-        chosen, curves = {}, {}
-        for cls in pp.CLASSES:
-            matching = mt.match_class(preds, gts, cls, ("iou", 0.5))
-            conf, counts, curve = mt.choose_conf(matching)
-            if counts["tp"] == 0:
-                print("WARNING: %s: no %s was found on validation at any threshold; the "
-                      "threshold %.2f is the lowest of the grid, not a choice"
-                      % (name, cls, conf))
-            chosen[cls] = conf
-            curves[cls] = [[c, f] for c, f in curve]
+        part = os.path.join(parts, "%s.json" % name)
+        report["interruptions"] += run_model_supervised(cfg, config_path, name, "val", device,
+                                                        workdir, part)
+        if not is_complete(part):
+            unfinished.append(name)
+            continue
+        entry = read_json(part)
+        chosen = entry.pop("thresholds")
         thresholds_out[name] = {
             "player": chosen["player"], "ball": chosen["ball"],
-            "weights_sha256": sha256(weights), "detect": m["detect"], **head,
+            "weights_sha256": entry["weights_sha256"], "detect": m["detect"],
+            "end2end": entry["end2end"], "head": entry["head"],
             "chosen_on": "validation, best F1 at IoU 0.5 on a grid from %s to %s"
                          % (min(mt.GRID), max(mt.GRID)),
             "git_commit": commit}
-        entry = {"weights": rel(weights), "weights_sha256": thresholds_out[name]["weights_sha256"],
-                 "detect": m["detect"], **head, "images": len(sizes),
-                 "matches": len({match_id(s) for s in sizes}),
-                 "predict_conf": cfg["predict_conf"],
-                 "counts_at_chosen_thresholds": score(preds, gts, chosen),
-                 "f1_by_threshold": curves}
-        if m.get("ap_data"):
-            entry["ap"] = average_precision(model, m["ap_data"], "val", m["detect"],
-                                            cfg["ap_conf"], cfg["batch"], device,
-                                            m.get("ap_classes"), workdir)
-            entry["ap_conf"] = cfg["ap_conf"]
-        else:
-            entry["ap"] = None
         report["models"][name] = entry
         print("%s: thresholds player %.2f, ball %.2f" % (name, chosen["player"], chosen["ball"]))
+    if unfinished:
+        raise EvalError("validation did not finish for: %s (after %d attempts each; logs in "
+                        "the work folder). Nothing was written; validation can be run again."
+                        % (", ".join(unfinished), cfg["max_attempts"]))
     write_json(resolve(cfg["thresholds_file"]), thresholds_out)
     write_json(os.path.join(resolve(cfg["val_out"]), "val_result.json"), report)
     print("wrote %s and %s/val_result.json. Commit both before the test run."
@@ -641,7 +845,8 @@ def preflight_models(cfg, thresholds, folders):
     return loaded, problems
 
 
-def run_test(cfg, config_path, device, workdir, rerun_reason=None, check_only=False):
+def run_test(cfg, config_path, device, workdir, rerun_reason=None, check_only=False,
+             continue_reason=None):
     commit, dirty = git_state()
     if dirty:
         raise EvalError("uncommitted changes in tracked files (%s). Commit first: the test "
@@ -671,8 +876,12 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None, check_only=Fa
         problems.append("no labels folder next to the test images")
     if problems:
         raise EvalError("not ready for the test run:\n  - " + "\n  - ".join(problems))
+    continue_reason = (continue_reason or "").strip() or None
+    if continue_reason and rerun_reason:
+        raise EvalError("--continue-reason finishes the interrupted run, --rerun-reason "
+                        "starts another one: give one of them")
     earlier = earlier_test_runs()
-    if earlier and not (rerun_reason and rerun_reason.strip()):
+    if earlier and not continue_reason and not (rerun_reason and rerun_reason.strip()):
         claim_test_run(out_base, {}, rerun_reason, earlier)       # raises, creates nothing
     loaded, problems = preflight_models(cfg, thresholds, folders)
     if problems:
@@ -684,49 +893,142 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None, check_only=Fa
               % (commit[:7], len(loaded)))
         return None
     record = {"command": "evaluate.py test", "git_commit": commit,
-              "config_file": rel(config_path), "thresholds_file": rel(thresholds_path),
+              "config_file": rel(config_path), "config_sha256": sha256(config_path),
+              "thresholds_file": rel(thresholds_path),
               "thresholds": thresholds, "environment": environment(device)}
-    out = claim_test_run(out_base, record, rerun_reason, earlier)   # no test image read before this line
-    report = {"split": "test", **record, "models": {}}
+    if continue_reason:
+        alive = live_heartbeats(workdir)
+        if alive:
+            raise EvalError("a model process of a test run still shows signs of life (%s). "
+                            "Wait for it or stop it before continuing: two processes "
+                            "would use the GPU and write the same files." % ", ".join(alive))
+        out, continued = open_test_run(out_base, record), True
+        note = {"reason": continue_reason,
+                "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        notes_file = os.path.join(out, "CONTINUED.json")
+        write_json(notes_file, (read_json(notes_file) if os.path.exists(notes_file) else [])
+                   + [note])
+    else:
+        out, continued = claim_test_run(out_base, record, rerun_reason, earlier), False
+    # No test image is read before this line.
+    started = read_json(os.path.join(out, "STARTED.json"))
     result_file = os.path.join(out, "test_result.json")
-    failed = []
-    for name, m in cfg["models"].items():
-        model, head = loaded[name]
-        class_map = pp.parse_class_map(m["class_map"])
-        preds, sizes = predict_folder(model, folders["test"], class_map, m["detect"],
-                                      cfg["predict_conf"], cfg["batch"], device)
-        gts = load_split_labels(folders["test"], sizes, names)
-        chosen = {cls: thresholds[name][cls] for cls in pp.CLASSES}
-        entry = {"weights": rel(resolve(m["weights"])),
-                 "weights_sha256": thresholds[name]["weights_sha256"],
-                 "detect": m["detect"], **head, "images": len(sizes),
-                 "matches": len({match_id(s) for s in sizes}),
-                 "predict_conf": cfg["predict_conf"],
-                 "counts_at_validation_thresholds": score(preds, gts, chosen),
-                 "prediction_files": write_predictions(out, name, preds),
-                 "ap": None, "ap_status": "not asked (no ap_data)"}
-        report["models"][name] = entry
-        write_json(result_file, report)          # the counts are on disk before AP starts
-        if m.get("ap_data"):
-            entry["ap_conf"] = cfg["ap_conf"]
-            try:
-                entry["ap"] = average_precision(model, m["ap_data"], "test", m["detect"],
-                                                cfg["ap_conf"], cfg["batch"], device,
-                                                m.get("ap_classes"), workdir)
-                entry["ap_status"] = "ok"
-            except Exception as e:               # keep the counts, record the failure
-                entry["ap_status"] = "FAILED: %s: %s" % (type(e).__name__, str(e)[:300])
-                failed.append(name)
-            write_json(result_file, report)
-    report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    report = read_json(result_file) if continued and os.path.exists(result_file) else \
+        {"split": "test", **started, "interruptions": [], "models": {}}
+    report["continuations"] = read_json(os.path.join(out, "CONTINUED.json")) if continued else []
+    unfinished = []
+    for name in cfg["models"]:
+        part = os.path.join(out, "part_%s.json" % name)
+        if not is_complete(part):
+            report["interruptions"] += run_model_supervised(cfg, config_path, name, "test",
+                                                            device, workdir, part, out)
+        if os.path.exists(part):
+            report["models"][name] = read_json(part)
+        if not is_complete(part):
+            unfinished.append(name)
+        report["unfinished"] = unfinished + [n for n in cfg["models"]
+                                             if n not in report["models"] and n not in unfinished]
+        write_json(result_file, report)
+    report["unfinished"] = unfinished
+    report["finished_utc"] = None if unfinished else \
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     write_json(result_file, report)
-    if failed:
-        raise EvalError("the test run is on record in %s with the counts of every model, "
-                        "but AP failed for: %s. See ap_status in test_result.json. Another "
-                        "run needs --rerun-reason." % (rel(out), ", ".join(failed)))
+    if unfinished:
+        raise EvalError(
+            "the test run is on record in %s, but it did not finish for: %s (%d attempts "
+            "each; see interruptions in test_result.json and the logs in the work folder). "
+            "What was counted is saved. To finish exactly this run, at this commit and "
+            "with nothing changed, use --continue-reason \"...\": only the unfinished "
+            "models are scored. Anything else is a new run and needs --rerun-reason."
+            % (rel(out), ", ".join(unfinished), cfg["max_attempts"]))
     print("wrote %s/test_result.json. Commit the whole folder. Do not change the model "
           "or the thresholds because of what it says." % rel(out))
     return report
+
+
+def live_heartbeats(workdir, fresh_s=60.0):
+    """Heartbeat files of test-run model processes that were written in the last minute
+    and do not say that the work has ended."""
+    found = []
+    if os.path.isdir(workdir):
+        for name in sorted(os.listdir(workdir)):
+            path = os.path.join(workdir, name)
+            if name.startswith("heartbeat_test_") and not read_end_marker(path) \
+                    and time.time() - os.path.getmtime(path) < fresh_s:
+                found.append(name)
+    return found
+
+
+def open_test_run(base, record):
+    """The folder of the newest test run, if it may be continued; raises otherwise.
+
+    Continuing is not a second test run: it scores the models that the interrupted run
+    did not finish, with the code, config and thresholds that the run recorded before
+    it read anything. If any of those differ, it would be another run.
+    """
+    folder, n = None, 1
+    candidate = base
+    while os.path.exists(candidate):
+        folder, n = candidate, n + 1
+        candidate = "%s-%d" % (base, n)
+    started_file = os.path.join(folder or base, "STARTED.json")
+    if folder is None or not os.path.exists(started_file):
+        raise EvalError("there is no started test run in %s to continue" % rel(base))
+    started = read_json(started_file)
+    result_file = os.path.join(folder, "test_result.json")
+    if os.path.exists(result_file) and read_json(result_file).get("finished_utc"):
+        raise EvalError("the test run in %s is finished; there is nothing to continue"
+                        % rel(folder))
+    differs = [k for k in ("git_commit", "config_file", "config_sha256", "thresholds_file",
+                           "thresholds") if started.get(k) != record[k]]
+    if differs:
+        raise EvalError("the test run in %s cannot be continued: %s changed since it "
+                        "started. Scoring the rest with anything changed would be another "
+                        "test run (--rerun-reason)." % (rel(folder), ", ".join(differs)))
+    return folder
+
+
+def model_child(config_path, name, mode, device, workdir, part_path, heartbeat=None,
+                out_dir=None):
+    """What the process of one model does. The test folder is reached only from here,
+    and only with a STARTED.json of this very commit beside the output."""
+    cfg = load_eval_config(config_path)
+    if name not in cfg["models"]:
+        raise EvalError("no model %r in the config" % name)
+    thresholds = None
+    if mode != "val":
+        started_file = os.path.join(out_dir or "", "STARTED.json")
+        if mode != "test" or not out_dir or not os.path.exists(started_file):
+            raise EvalError("the test folder is read only inside a test run that "
+                            "`evaluate.py test` has started")
+        started = read_json(started_file)
+        commit, dirty = git_state()
+        # The same conditions as --continue-reason: nothing may differ from what the run
+        # recorded before it read anything, and only the model's own file is written.
+        if started.get("git_commit") != commit:
+            raise EvalError("this test run was started at another commit")
+        if dirty or not_committed([os.path.abspath(config_path)]):
+            raise EvalError("uncommitted changes, or a config file that is not committed: "
+                            "the test folder is read only with what the run recorded")
+        if started.get("config_sha256") != sha256(config_path) \
+                or started.get("config_file") != rel(config_path):
+            raise EvalError("this is not the config file the test run was started with")
+        if os.path.abspath(part_path) != os.path.join(os.path.abspath(out_dir),
+                                                      "part_%s.json" % name):
+            raise EvalError("the result of a model in a test run goes to its own file in "
+                            "the folder of the run and nowhere else")
+        if name not in started.get("thresholds", {}):
+            raise EvalError("no thresholds for %r in the started test run" % name)
+        thresholds = started["thresholds"]
+    beat = Beat(heartbeat)
+    try:
+        entry = model_step(cfg, name, mode, device, workdir, part_path, out_dir, thresholds,
+                           beat)
+    except BaseException:
+        beat.end(False)
+        raise
+    beat.end(True)
+    return entry
 
 
 # ---------------------------------------------------------------------------
@@ -1026,9 +1328,18 @@ def main(argv=None):
         if name == "test":
             p.add_argument("--rerun-reason", default=None,
                            help="needed for a second test run; recorded with the result")
+            p.add_argument("--continue-reason", default=None,
+                           help="finish a test run that was interrupted (crash, hang, "
+                                "power): same commit, config and thresholds, only the "
+                                "unfinished models; the reason is recorded")
             p.add_argument("--check-only", action="store_true",
                            help="run every check that comes before the test run, load the "
                                 "models, then stop: nothing is claimed, no test image read")
+    p = sub.add_parser("_model", help="internal: one model in a process of its own")
+    for flag in ("--mode", "--config", "--name", "--part", "--heartbeat", "--workdir"):
+        p.add_argument(flag, required=True)
+    p.add_argument("--device", default=None)
+    p.add_argument("--out", default=None)
     p = sub.add_parser("clip")
     p.add_argument("--raw", required=True, help="output folder of an infer.py run on the clip")
     p.add_argument("--config", required=True, help="infer config with the final settings")
@@ -1043,6 +1354,9 @@ def main(argv=None):
     try:
         if args.command == "clip":
             run_clip(args)
+        elif args.command == "_model":
+            model_child(args.config, args.name, args.mode, pick_device(args.device),
+                        args.workdir, args.part, args.heartbeat, args.out)
         else:
             cfg = load_eval_config(args.config)
             device = pick_device(args.device)
@@ -1050,7 +1364,7 @@ def main(argv=None):
                 run_val(cfg, args.config, device, args.workdir)
             else:
                 run_test(cfg, args.config, device, args.workdir, args.rerun_reason,
-                         check_only=args.check_only)
+                         check_only=args.check_only, continue_reason=args.continue_reason)
     except EvalError as e:
         raise SystemExit("evaluate.py: %s" % e)
     return 0

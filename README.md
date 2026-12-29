@@ -20,7 +20,8 @@ will be written here until they come from a logged run in this repository.
 | `postprocess.py` | Class thresholds, player track length, ball track filter and gap interpolation (standard library only) |
 | `configs/infer_*.json` | Inference settings: class mapping, thresholds, filter settings |
 | `evaluate.py`, `metrics.py` | Evaluation: thresholds chosen on validation, the test set used once, counts for each filter step on the labelled clip (no results yet) |
-| `configs/eval.json`, `configs/clip_117093.json` | Evaluation settings (models are placeholders until training is accepted) and the settings for the labelled clip |
+| `configs/eval.json`, `configs/clip_117093.json` | Evaluation settings (which models, at which image size) and the settings for the labelled clip |
+| `scripts/run_limited.py`, `scripts/blank_pass_memory.py` | Run a GPU step with a time limit; measure the detector's GPU memory at one image size before the clip run |
 | `tools/label_clip.html`, `docs/labelling.md` | Browser tool and method for labelling the ball and referees by hand |
 | `requirements-lock.txt` | Pinned environment (Python 3.12, PyTorch with CUDA, Ultralytics) |
 | `benchmark.py` | Speed benchmark: model-only and end-to-end frames per second, with device, image size and precision |
@@ -106,6 +107,11 @@ python evaluate.py clip --raw RUN --config configs/clip_117093.json --labels LAB
   with. Models and data files are loaded and checked first. It then records itself
   before it opens a test image, so a crashed run still counts. A second run needs a
   written reason and keeps the first.
+- Every model is evaluated in a process of its own that a supervisor watches. A process
+  that crashes, falls silent or does not exit is stopped and started again and keeps
+  what it had saved; each such interruption is written into the result. A test run that
+  was cut off can be finished with `--continue-reason`, at the same commit with the
+  same settings and only for the models not yet finished.
 - `test --check-only` rehearses all of these checks without claiming the test set;
   `docs/test-procedure.md` is the order of the whole session.
 - AP50 and AP50-95 come from Ultralytics validation. Precision and recall are counted

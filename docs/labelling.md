@@ -82,8 +82,19 @@ labelled the real clip with the tool yet.
 detections of one `infer.py` run that covers the labelled frames plus 25 frames on
 either side (so that a ball track is not cut short at the edge of the stretch):
 
-    python infer.py data/raw/soccertrack_v2/117093.mp4 --weights WEIGHTS --config configs/clip_117093.json --start-frame 2975 --max-frames 200 --out runs/clip_117093
+    python scripts/run_limited.py --limit-s 600 -- python scripts/blank_pass_memory.py --weights WEIGHTS --width 3232 --height 640 --imgsz 6464 --budget-mb 5632 --out docs/clip-memory/imgsz_6464.json
+    python scripts/run_limited.py --limit-s 1800 -- python infer.py data/raw/soccertrack_v2/117093.mp4 --weights WEIGHTS --config configs/clip_117093.json --start-frame 2975 --max-frames 200 --out runs/clip_117093
     python evaluate.py clip --raw runs/clip_117093 --config configs/clip_117093.json --labels data_manifest/clip_117093_labels.json --players data/raw/soccertrack_v2/117093.txt --out docs/clip-run
+
+The first command measures whether the image size fits on the GPU; it reads no video
+and keeps no detection. The image size of the clip config is used only if the measured
+peak is within the budget; otherwise the next smaller size named in the config is
+measured and the config is changed and committed before `infer.py` runs. An
+out-of-memory error by itself does not change the size (the reasons are in
+`configs/clip_117093.json`). `run_limited.py` stops a command that does not end;
+`infer.py` may then simply be run again, it reads nothing that can be used up. Every
+attempt is noted in the hand-off. The median side of the labelled ball box decides the
+scale by the rule in the config, before any detection exists.
 
 Counting rules, fixed before the run:
 
