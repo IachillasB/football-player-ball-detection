@@ -1001,6 +1001,11 @@ def model_child(config_path, name, mode, device, workdir, part_path, heartbeat=N
         if mode != "test" or not out_dir or not os.path.exists(started_file):
             raise EvalError("the test folder is read only inside a test run that "
                             "`evaluate.py test` has started")
+        base = os.path.abspath(resolve(cfg["test_out"]))
+        here = os.path.abspath(out_dir)
+        if here != base and not re.fullmatch(re.escape(base) + r"-[1-9]\d*", here):
+            raise EvalError("the test folder is read only for the test output folder that "
+                            "the config names (%s, or its numbered reruns)" % rel(base))
         started = read_json(started_file)
         commit, dirty = git_state()
         # The same conditions as --continue-reason: nothing may differ from what the run

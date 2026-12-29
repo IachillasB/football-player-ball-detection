@@ -169,3 +169,17 @@ when the run is interrupted), `docs/labelling.md` (memory pass, time limit), REA
    model process is younger than 60 s and does not say "ended" (rehearsed: refused
    straight after the processes were killed, accepted a minute later). Not taken up:
    `--check-only` with `--continue-reason`, prediction files through a temporary file.
+
+## After audit round 8 (separate commit on d3951c1)
+
+Round 8 accepted d3951c1 (`T4-audit-8.md`, added unchanged) with one observation: the
+model process trusted any folder given as its output folder, so a copy of STARTED.json
+elsewhere let a hand call read the test folder. Closed: in a test run the model process
+accepts only the test output folder that the config names, or its numbered reruns
+(`<folder>-2`, ...). Test added (four other folders refused, nothing read or written, a
+numbered rerun accepted); removing the check makes it fail. Rehearsed with real
+Ultralytics on CPU: a normal test run and a rerun with a reason still finish, and the
+auditor's call with a copied STARTED.json is refused with the folder left as it was.
+Still true: a STARTED.json written by hand into the configured folder before any run
+would open it; that folder then counts as a test run for the guard, and it takes
+intent. 170 tests pass, 1 skipped.

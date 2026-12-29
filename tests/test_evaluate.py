@@ -600,6 +600,25 @@ def test_the_process_of_one_model_reads_the_test_folder_only_inside_a_started_ru
         assert rec.calls == [] and sorted(p.name for p in out.iterdir()) == ["STARTED.json"]
     monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", []))
     rec.loose = []
+    # Audit 8: a copy of STARTED.json in another folder opens nothing.
+    for other_dir in ("elsewhere", "test-run-0", "test-run-2x", "test-run/sub"):
+        copy = tmp_path / other_dir
+        copy.mkdir(parents=True)
+        ev.write_json(str(copy / "STARTED.json"), started)
+        with pytest.raises(ev.EvalError) as e:
+            ev.model_child(config, "final", "test", "cpu", str(tmp_path / "work"),
+                           str(copy / "part_final.json"), out_dir=str(copy))
+        assert "the config names" in str(e.value) and rec.calls == []
+        assert [p.name for p in copy.iterdir() if p.is_file()] == ["STARTED.json"]
+    import shutil
+    shutil.rmtree(out / "sub")
+    rerun = tmp_path / "test-run-2"                       # a numbered rerun is allowed
+    rerun.mkdir()
+    ev.write_json(str(rerun / "STARTED.json"), started)
+    ev.model_child(config, "final", "test", "cpu", str(tmp_path / "work"),
+                   str(rerun / "part_final.json"), out_dir=str(rerun))
+    assert rec.calls[0][:2] == ("predict", "test")
+    rec.calls.clear()
     ev.model_child(config, "final", "test", "cpu", str(tmp_path / "work"), part,
                    out_dir=str(out))
     assert rec.calls[0][:2] == ("predict", "test") and (out / "part_final.json").exists()
