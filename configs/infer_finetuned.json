@@ -1,0 +1,10 @@
+{
+  "description": "Fine-tuned model from configs/h250.yaml: class 0 is ball, class 1 is player (referees and goalkeepers included). The thresholds and filter settings below are starting values, not tuned. They are to be set on validation data before any measurement.",
+  "class_map": {"0": "ball", "1": "player"},
+  "detect": {"imgsz": 640, "conf": 0.05, "iou": 0.7, "agnostic_nms": false, "max_det": 300, "precision": 32},
+  "tracker": {"tracker_type": "bytetrack", "track_high_thresh": 0.25, "track_low_thresh": 0.1, "new_track_thresh": 0.25, "track_buffer": 30, "match_thresh": 0.8, "fuse_score": true},
+  "cut_threshold": null,
+  "thresholds": {"player": 0.25, "ball": 0.25},
+  "player": {"min_track_frames": 3, "keep_untracked": false},
+  "ball": {"track_filter": true, "max_speed": 0.75, "min_hits": 3, "max_gap_s": 0.2, "interpolate": true}
+}
