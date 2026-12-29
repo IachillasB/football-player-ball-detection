@@ -1,7 +1,7 @@
 # R4: stronger augmentation. A copy of r1_baseline.yaml with only the keys in `changed_keys` changed
 # (checked by tests/test_run_configs.py).
 run_id: r4_aug
-changed_from_baseline: "stronger augmentation: scale 0.9 and mixup 0.1 (R1: scale 0.5, mixup 0.0)"
+changed_from_baseline: "augmentation bundle: scale 0.9 and mixup 0.1 together (R1: scale 0.5, mixup 0.0); the effect cannot be split between the two"
 changed_keys: [scale, mixup]
 train:
   # model and data

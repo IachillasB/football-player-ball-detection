@@ -52,3 +52,6 @@ Thumbs.db
 desktop.ini
 
 # These stay trackable: data_manifest/, configs/, scripts/, docs/, DATA.md
+
+# Handoff bundles
+handoff/

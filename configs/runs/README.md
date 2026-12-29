@@ -30,7 +30,7 @@ in `weights/` (not in git). The SHA-256 above is of that file.
 | R1 | `r1_baseline.yaml` | Baseline: 640 px, batch 16, lr0 0.001 | none |
 | R2 | `r2_960.yaml` | 960 px with batch 8 | `imgsz`, `batch` |
 | R3 | `r3_lr.yaml` | lr0 0.0003 | `lr0` |
-| R4 | `r4_aug.yaml` | Stronger augmentation: scale 0.9 and mixup 0.1 | `scale`, `mixup` |
+| R4 | `r4_aug.yaml` | Augmentation bundle: scale 0.9 and mixup 0.1 together | `scale`, `mixup` |
 
 `tests/test_run_configs.py` checks that R2, R3 and R4 differ from R1 in exactly the keys
 listed in their `changed_keys`.
@@ -43,7 +43,9 @@ Notes on the differences:
   batch-norm statistics still come from 8 images instead of 16. If memory runs out, the
   batch is halved (by Ultralytics during the first epoch, or by the queue restarting the
   run with batch 4); the batch really used is written to `results.csv`.
-- **R4** is one change in two keys: `scale` 0.5 to 0.9 (random resize between 0.1x and
+- **R4** is an augmentation bundle: two settings changed together. Its result says
+  what the bundle does; the effect cannot be split between `scale` and `mixup`, because
+  neither was run alone. The keys: `scale` 0.5 to 0.9 (random resize between 0.1x and
   1.9x instead of 0.5x and 1.5x, so the ball is seen both larger and smaller than in
   the source) and `mixup` 0.0 to 0.1 (one image in ten blended with another).
   `copy_paste` was not used because it needs segmentation masks, which this dataset
@@ -62,8 +64,9 @@ The numbers are those of the row that `scripts/train_run.py` appends to `results
 `best.pt` of the run, validated with `split="val"` at the run's own image size. The test
 split is not read by any script here and plays no part in the choice.
 
-Each setting is run once, with one seed. Two runs that differ only in seed can differ by
-a point of AP or more, so small gaps between runs are within noise.
+Each setting was run once, with seed 0. Two runs that differ only in seed can differ by
+a point of AP or more, so small differences between runs may be chance. No repeat with
+another seed was run.
 
 ## Timing and the number of epochs
 
@@ -108,6 +111,11 @@ only because of detection quality.
   failed attempt before it has its own row.
 - `logs/<run_id>.log`, `logs/queue_status.json`: outputs of the queue (not in git; the
   logs contain absolute paths of the training machine).
+- `docs/runs/<run_id>/`: the evidence that is in git, copied by
+  `scripts/export_run_evidence.py` after a run: `args.yaml`, the per-epoch `epochs.csv`,
+  `final_validation.json` (per-class metrics, optimizer line, batch really used,
+  resumes), the run's rows of `results.csv` and its log without progress bars. Absolute
+  paths are replaced by repository-relative ones, and the export fails if one remains.
 - `docs/agent-log/gpu-queue.md`: queue table, rewritten by `scripts/run_queue.py`.
 - `runs/`: weights and Ultralytics outputs, not in git. `plots: false`, so no training
   mosaics or curve images are written; images are git-ignored in any case.
