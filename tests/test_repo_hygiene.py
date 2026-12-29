@@ -4,8 +4,8 @@ machine detail.
 The repository is public. Datasets, video, images and model weights stay out (DATA.md),
 and so do keys, e-mail addresses, IP addresses and absolute paths of the machine the
 work ran on. The same text patterns are applied to commit messages, and commit authors
-must use a no-reply address. Only the history present in the checkout is read, so a
-shallow clone (as in CI) checks the newest commit only.
+must use a no-reply address. Only the history present in the checkout is read, so CI
+fetches the whole history (fetch-depth: 0 in .github/workflows/ci.yml).
 
 The checks are functions (banned_file, scan_text) so that the tests at the end of this
 file can prove that each one fires. The samples there are the reason this file is not

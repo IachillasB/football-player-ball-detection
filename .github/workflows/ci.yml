@@ -13,12 +13,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Whole history, so that the tests read every commit message and author.
+          fetch-depth: 0
+          # On a pull request, test its newest commit and not the merge commit that
+          # GitHub creates for the run.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install test tools
         run: python -m pip install pytest==8.3.4
       - name: Byte-compile scripts
-        run: python -m compileall -q scripts tests
+        run: python -m compileall -q scripts tests infer.py postprocess.py conftest.py
       - name: Run tests
         run: python -m pytest -q

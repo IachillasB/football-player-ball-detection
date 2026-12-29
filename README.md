@@ -65,6 +65,8 @@ only the filtering with other settings, on identical detections and without a GP
   dropped. The ball is linked by distance between frames instead, one ball per frame;
   tracks with too few detections are dropped and short gaps are filled with boxes marked
   `"interpolated": true`.
+- Gap filling is part of the ball track filter: `ball.interpolate` needs
+  `ball.track_filter`, and a configuration that asks for it alone is rejected.
 - The filtering is offline: it reads the whole clip before it decides. It is not a
   real-time filter. A live version would have to delay its output to confirm a track
   and to fill a gap.
@@ -83,8 +85,8 @@ python -m pytest -q
 python scripts/check_splits.py    # needs the dataset on disk
 ```
 
-CI runs the tests on every push. It has no GPU and no dataset, so it runs only the
-checks that need neither.
+CI runs the tests on every push, over the whole commit history. It has no GPU and no
+dataset, so it runs only the checks that need neither.
 
 ## How the work is organised
 

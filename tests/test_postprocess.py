@@ -107,6 +107,45 @@ def test_no_interpolation_into_a_frame_owned_by_another_track():
     assert out[0].conf == 0.3 and out[4].conf == 0.9
 
 
+def test_interpolation_never_overwrites_frames_of_a_stronger_track():
+    # Weak track at 0, 1, 2 and 6, 7, 8: it owns both ends of the gap 2..6. A stronger
+    # track elsewhere owns frames 3, 4 and 5, and must keep them.
+    cands = {f: [(0.3, *box(100 + 10 * f, 100))] for f in (0, 1, 2, 6, 7, 8)}
+    for f in (3, 4, 5):
+        cands[f] = [(0.9, *box(600, 500))]
+    out = pp.filter_ball(cands, W)
+    assert sorted(out) == list(range(9))
+    assert [out[f].xyxy for f in (3, 4, 5)] == [box(600, 500)] * 3
+    assert not any(b.interpolated for b in out.values())
+
+
+def test_no_interpolation_towards_a_gap_end_lost_to_a_stronger_track():
+    # Weak track at 0, 1, 2 and 5. A stronger track elsewhere owns 5, 6 and 7, so the
+    # weak box of frame 5 is not output. Frames 3 and 4 are free, but filling them would
+    # draw a line towards a box that was rejected.
+    cands = {f: [(0.3, *box(100 + 10 * f, 100))] for f in (0, 1, 2, 5)}
+    for f in (5, 6, 7):
+        cands.setdefault(f, []).append((0.9, *box(600, 500)))
+    out = pp.filter_ball(cands, W)
+    assert sorted(out) == [0, 1, 2, 5, 6, 7]
+    assert out[5].xyxy == box(600, 500)
+    assert not any(b.interpolated for b in out.values())
+
+
+def test_two_boxes_on_one_object_in_a_frame_count_as_one_hit():
+    # A false positive seen in 2 frames, with a doubled box each time. One track may
+    # take one candidate per frame, so no track reaches 3 hits.
+    cands = {f: [(0.6, *box(500, 500)), (0.5, *box(502, 501))] for f in (0, 1)}
+    assert pp.filter_ball(cands, W, min_hits=3) == {}
+    single_then_double = {0: [(0.6, *box(500, 500))],
+                          1: [(0.6, *box(500, 500)), (0.5, *box(502, 501))]}
+    assert pp.filter_ball(single_then_double, W, min_hits=3) == {}
+    # Seen in 3 frames it is a track, and still only one ball per frame comes out.
+    cands[2] = [(0.6, *box(500, 500)), (0.5, *box(502, 501))]
+    out = pp.filter_ball(cands, W, min_hits=3)
+    assert sorted(out) == [0, 1, 2] and all(b.conf == 0.6 for b in out.values())
+
+
 def test_empty_input():
     assert pp.filter_ball({}, W) == {}
     assert pp.filter_ball({0: [], 1: []}, W) == {}
@@ -200,7 +239,7 @@ def test_chain_removes_false_positives_and_fills_the_gap():
 
 def test_each_step_can_be_switched_off():
     thresholds_only = {**CONFIG, "player": {"min_track_frames": 0},
-                       "ball": {"track_filter": False}}
+                       "ball": {"track_filter": False, "interpolate": False}}
     out = pp.postprocess(clip(), thresholds_only, W, 25)
     assert pp.summary(out)["ball_boxes_detected"] == 7      # only the 0.10 ball is gone
     assert pp.summary(out)["player_boxes"] == 10
@@ -219,6 +258,12 @@ def test_settings_in_seconds_follow_the_frame_rate():
     # 0.04 s is one frame at 25 fps: the two-frame gap is no longer bridged.
     short = {**CONFIG, "ball": {"max_speed": 0.75, "min_hits": 3, "max_gap_s": 0.04}}
     assert pp.summary(pp.postprocess(clip(), short, W, 25))["ball_boxes_interpolated"] == 0
+    # The clip has a gap of 2 frames. 0.1 s is 5 frames at 50 fps and 1 frame at 10 fps.
+    # (max_speed 5 keeps the distance gate open at every frame rate used here.)
+    gap = {**CONFIG, "ball": {"max_speed": 5, "min_hits": 3, "max_gap_s": 0.1}}
+    assert pp.summary(pp.postprocess(clip(), gap, W, 50))["ball_boxes_interpolated"] == 2
+    assert pp.summary(pp.postprocess(clip(), gap, W, 10))["ball_boxes_interpolated"] == 0
+    assert pp.summary(pp.postprocess(clip(), gap, W, 10))["ball_boxes_detected"] == 6
 
 
 def test_tracks_do_not_join_across_a_scene_cut():
@@ -231,6 +276,10 @@ def test_tracks_do_not_join_across_a_scene_cut():
 
 
 def test_bad_settings_are_rejected():
+    # Interpolation is part of the track filter: asking for it alone is an error and
+    # not a silent no-op, so a before/after row cannot be mislabelled.
+    with pytest.raises(pp.ConfigError, match="interpolate needs track_filter"):
+        pp.postprocess([], {"ball": {"track_filter": False}}, W, 25)
     for bad in ({"ball": {"min_hits": 0}}, {"thresholds": {"ball": 1.5}},
                 {"ball": {"max_sped": 1}}, {"player": {"min_track_frames": -1}}):
         with pytest.raises(pp.ConfigError):

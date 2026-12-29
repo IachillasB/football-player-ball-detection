@@ -25,7 +25,10 @@ to `max_gap_s` to fill a gap.
 Known limits: a real ball seen in fewer than `min_hits` frames is rejected; a steady
 false positive (for example a penalty spot) can form a track and win; interpolation is a
 straight line, which is wrong for a bounce or a deflection; an interpolated box over a
-hidden ball is still a box.
+hidden ball is still a box; `min_hits` counts the detections of a track, not the frames
+it wins, so a track that loses most of its frames to a stronger one can still leave a
+single box; the allowed distance grows with the length of a gap, so on a wide frame a
+generous `max_speed` lets unrelated candidates chain into a track.
 """
 from dataclasses import dataclass
 
@@ -202,6 +205,9 @@ def merged_config(config):
     ball = out["ball"]
     if ball["min_hits"] < 1 or ball["max_gap_s"] < 0 or ball["max_speed"] <= 0:
         raise ConfigError("ball: min_hits >= 1, max_gap_s >= 0 and max_speed > 0 required")
+    if ball["interpolate"] and not ball["track_filter"]:
+        raise ConfigError("ball: interpolate needs track_filter, because gaps are filled "
+                          "inside ball tracks; set interpolate to false as well")
     if out["player"]["min_track_frames"] < 0:
         raise ConfigError("player: min_track_frames must not be negative")
     return out
