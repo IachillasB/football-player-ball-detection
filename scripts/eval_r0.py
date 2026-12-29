@@ -1,12 +1,15 @@
 """R0: score the COCO-pretrained weights, with no training, on the validation split.
 
-Uses the COCO-id label copy from scripts/make_coco_id_labels.py, so that person (0) is
-compared with player and sports ball (32) with ball. Appends one row to results.csv.
-The test split is never read.
+Uses the COCO-id label copy from scripts/make_coco_id_labels.py through the committed
+configs/coco_ids.yaml, so that person (0) is compared with player and sports ball (32)
+with ball. Appends one row to results.csv. Only split="val" is used here; the test
+entry of that yaml is never read by this script.
 
 Usage (from the project root, after make_coco_id_labels.py):
     python scripts/eval_r0.py                     # weights and image size from r1_baseline.yaml
     python scripts/eval_r0.py --csv runs/smoke/results_smoke.csv
+    python scripts/eval_r0.py --check    # validate again, compare with the row in results.csv,
+                                         # append nothing; exit code 1 if a number differs
 """
 import argparse
 import os
@@ -24,12 +27,14 @@ def main():
     ap.add_argument("--config", default="configs/runs/r1_baseline.yaml",
                     help="run whose starting weights and image size are used")
     ap.add_argument("--csv", default=str(c.RESULTS_CSV))
+    ap.add_argument("--check", action="store_true",
+                    help="compare with the existing r0_pretrained row instead of appending")
     args = ap.parse_args()
 
     config_path = (c.ROOT / args.config).resolve()
     t = c.load_yaml(config_path)["train"]
-    data = c.ROOT / "data" / "coco_ids" / "coco_ids.yaml"
-    if not data.exists():
+    data = c.ROOT / "configs" / "coco_ids.yaml"
+    if not (c.ROOT / "data" / "coco_ids" / "valid" / "labels").is_dir():
         sys.exit("run scripts/make_coco_id_labels.py first")
     os.chdir(c.ROOT)
 
@@ -59,6 +64,19 @@ def main():
         "peak_vram_mb": round(torch.cuda.max_memory_reserved() / 2 ** 20),
         "status": "done",
     }
+    if args.check:
+        import csv
+        with open(args.csv, newline="", encoding="utf-8") as f:
+            old = [r for r in csv.DictReader(f)
+                   if r["run_id"] == "r0_pretrained" and r["status"] == "done"]
+        if not old:
+            sys.exit("no r0_pretrained row to compare with in " + c.rel(args.csv))
+        keys = ("player_ap50", "player_ap50_95", "ball_ap50", "ball_ap50_95", "imgsz", "batch")
+        diff = {k: (old[-1][k], str(row[k])) for k in keys if old[-1][k] != str(row[k])}
+        print("full precision now: %s" % {k: v for k, v in pc.items()})
+        print("data yaml: %s" % c.rel(data))
+        print("check against %s: %s" % (c.rel(args.csv), "identical" if not diff else diff))
+        sys.exit(1 if diff else 0)
     c.append_row(row, args.csv)
     print("validation took %.0f s" % (time.time() - t0))
     print("row appended to %s: %s" % (c.rel(args.csv), row))

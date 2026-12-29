@@ -1,27 +1,35 @@
-"""Make a COCO-id copy of the VALIDATION labels, for scoring a COCO-pretrained model (R0).
+"""Make a COCO-id copy of the labels of one split, for scoring a COCO-pretrained model (R0).
 
 A COCO model has 80 classes (person 0, sports ball 32). The project labels are 0 ball,
 1 player, so validating a COCO model against configs/h250.yaml would compare the wrong
-classes. This script writes, under data/coco_ids/ (outside git):
+classes. For the chosen split this script writes, under data/coco_ids/ (outside git):
 
-    valid/images/   hard links to the validation images (copies if links fail)
-    valid/labels/   the validation labels with player (1) -> 0 and ball (0) -> 32
-    coco_ids.yaml   dataset config with the 80 COCO names
+    <split>/images/   hard links to the images of the split (copies if links fail)
+    <split>/labels/   the labels with player (1) -> 0 and ball (0) -> 32
 
-Only the validation folder is read. The train and test folders are not opened.
+and it rewrites configs/coco_ids.yaml (in git): `val` and `test` entries relative to the
+folder of that file, like configs/h250.yaml, and the 80 COCO names.
+
+The change is mechanical: only the class id at the start of each label line is replaced.
+Only the folder of the chosen split is read. Image files are linked, never opened. For
+the test split nothing about the labels is printed except the number of files.
 Standard library only.
 
 Usage (from the project root):
-    python scripts/make_coco_id_labels.py
+    python scripts/make_coco_id_labels.py                # validation split
+    python scripts/make_coco_id_labels.py --split test   # only for the final evaluation
 """
+import argparse
 import os
 import shutil
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "data" / "raw" / "soccernet_v3_h250" / "YOLO" / "valid"
+RAW = ROOT / "data" / "raw" / "soccernet_v3_h250" / "YOLO"
 DST = ROOT / "data" / "coco_ids"
+YAML_PATH = ROOT / "configs" / "coco_ids.yaml"
+SPLITS = ("valid", "test")
 REMAP = {"1": "0", "0": "32"}  # player -> person, ball -> sports ball
 IMG_EXT = {".jpg", ".jpeg", ".png"}
 
@@ -41,16 +49,17 @@ COCO_NAMES = [
 assert len(COCO_NAMES) == 80 and COCO_NAMES[0] == "person" and COCO_NAMES[32] == "sports ball"
 
 
-def main():
-    if not (SRC / "images").is_dir() or not (SRC / "labels").is_dir():
-        sys.exit("missing validation folder: data/raw/soccernet_v3_h250/YOLO/valid")
-    img_dst, lab_dst = DST / "valid" / "images", DST / "valid" / "labels"
+def convert(src, dst, count_boxes):
+    """Link the images of `src` into `dst` and write the remapped labels.
+
+    Returns (images, new links, new copies, label files, boxes per new id or None).
+    """
+    img_dst, lab_dst = dst / "images", dst / "labels"
     img_dst.mkdir(parents=True, exist_ok=True)
     lab_dst.mkdir(parents=True, exist_ok=True)
-
     n_img = n_link = n_copy = n_lab = 0
     boxes = {"0": 0, "32": 0}
-    for name in sorted(os.listdir(SRC / "images")):
+    for name in sorted(os.listdir(src / "images")):
         stem, ext = os.path.splitext(name)
         if ext.lower() not in IMG_EXT:
             continue
@@ -58,12 +67,12 @@ def main():
         target = img_dst / name
         if not target.exists():
             try:
-                os.link(SRC / "images" / name, target)
+                os.link(src / "images" / name, target)
                 n_link += 1
             except OSError:
-                shutil.copy2(SRC / "images" / name, target)
+                shutil.copy2(src / "images" / name, target)
                 n_copy += 1
-        src_label = SRC / "labels" / (stem + ".txt")
+        src_label = src / "labels" / (stem + ".txt")
         if not src_label.exists():
             continue  # an image with no label file is a background image
         out = []
@@ -73,26 +82,52 @@ def main():
                 if not parts:
                     continue
                 if parts[0] not in REMAP:
-                    sys.exit("unexpected class %r in %s" % (parts[0], src_label.name))
+                    sys.exit("unexpected class id in " + src_label.name)
                 parts[0] = REMAP[parts[0]]
                 boxes[parts[0]] += 1
                 out.append(" ".join(parts))
         with open(lab_dst / (stem + ".txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(out) + ("\n" if out else ""))
         n_lab += 1
+    return n_img, n_link, n_copy, n_lab, (boxes if count_boxes else None)
 
-    with open(DST / "coco_ids.yaml", "w", encoding="utf-8", newline="\n") as f:
-        f.write("# Written by scripts/make_coco_id_labels.py. Validation images only, COCO ids.\n")
-        f.write("# `train` points at the same validation images because the loader needs the\n")
-        f.write("# key; nothing is trained with this file.\n")
-        f.write("train: valid/images\nval: valid/images\nnames:\n")
+
+def write_yaml(path, data_dir):
+    """Dataset config for the COCO-id copies; entries relative to the folder of the file."""
+    rel = Path(os.path.relpath(data_dir, Path(path).parent)).as_posix()
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# COCO-id copies of the SoccerNet_v3_H250 labels (player -> 0 person, ball -> 32\n")
+        f.write("# sports ball), for scoring a COCO-pretrained model. Written by\n")
+        f.write("# scripts/make_coco_id_labels.py. Do not edit by hand.\n")
+        f.write("# No `path` key: entries are relative to the folder of this file.\n")
+        f.write("# `train` points at the validation images because the loader needs the key;\n")
+        f.write("# nothing is trained with this file. The test entry exists only after\n")
+        f.write("# `make_coco_id_labels.py --split test`, which is for the final evaluation.\n")
+        f.write("train: %s/valid/images\n" % rel)
+        f.write("val: %s/valid/images\n" % rel)
+        f.write("test: %s/test/images\n" % rel)
+        f.write("names:\n")
         for i, n in enumerate(COCO_NAMES):
             f.write("  %d: %s\n" % (i, n))
 
-    print("validation images: %d (new links %d, new copies %d)" % (n_img, n_link, n_copy))
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--split", choices=SPLITS, default="valid",
+                    help="folder name of the split in the download (valid or test)")
+    args = ap.parse_args()
+    src = RAW / args.split
+    if not (src / "images").is_dir() or not (src / "labels").is_dir():
+        sys.exit("missing folder: data/raw/soccernet_v3_h250/YOLO/" + args.split)
+    n_img, n_link, n_copy, n_lab, boxes = convert(src, DST / args.split,
+                                                  count_boxes=args.split != "test")
+    write_yaml(YAML_PATH, DST)
+    print("%s images: %d (new links %d, new copies %d)" % (args.split, n_img, n_link, n_copy))
     print("label files written: %d" % n_lab)
-    print("boxes: person (was player) %d, sports ball (was ball) %d" % (boxes["0"], boxes["32"]))
-    print("yaml: data/coco_ids/coco_ids.yaml")
+    if boxes is not None:
+        print("boxes: person (was player) %d, sports ball (was ball) %d"
+              % (boxes["0"], boxes["32"]))
+    print("yaml: configs/coco_ids.yaml")
 
 
 if __name__ == "__main__":
