@@ -701,8 +701,14 @@ def test_a_model_is_tried_again_after_a_hang_and_the_attempts_are_recorded(
         "    json.dump({'complete': False}, open(part, 'w'))\n"
         "    time.sleep(60)\n") % str(part))
     real = ev.subprocess.Popen
-    monkeypatch.setattr(ev.subprocess, "Popen", lambda cmd, **k: real(
-        [sys.executable, str(script), cmd[cmd.index("--heartbeat") + 1]], **k))
+
+    def stand_in(cmd, *args, **k):
+        # Only the model process is replaced. Everything else that goes through
+        # Popen must stay real: on Windows that is the taskkill of kill_tree.
+        if "--heartbeat" not in cmd:
+            return real(cmd, *args, **k)
+        return real([sys.executable, str(script), cmd[cmd.index("--heartbeat") + 1]], **k)
+    monkeypatch.setattr(ev.subprocess, "Popen", stand_in)
     events = ev.run_model_supervised(cfg, "configs/eval.json", "final", "val", "cpu",
                                      str(tmp_path / "work"), str(part))
     assert [(e["attempt"], e["what"]) for e in events] == [(1, "hung")]

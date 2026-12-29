@@ -1,0 +1,21 @@
+{
+  "what": "three passes of a plain grey frame, one frame per call",
+  "weights_sha256": "b01c25596c713e3cfa994f87acc9d56fdf147d22c8a1f2757d142ebe75a3776f",
+  "frame": [
+    3232,
+    640
+  ],
+  "frame_shape": [
+    640,
+    3232
+  ],
+  "imgsz": 6464,
+  "precision": 32,
+  "peak_reserved_mb": 1592,
+  "peak_allocated_mb": 1283,
+  "budget_mb": 5632,
+  "verdict": "within the budget",
+  "device": "NVIDIA GeForce RTX 2060 SUPER",
+  "torch": "2.16.0+cu134",
+  "ultralytics": "8.4.265"
+}
