@@ -14,6 +14,12 @@ Usage (from anywhere):
 - logs/queue_status.json holds the state; docs/agent-log/gpu-queue.md is rewritten from it.
 - While it runs, Windows is asked not to sleep (SetThreadExecutionState); the request is
   cleared at exit. No system power setting is changed.
+- Pause: create the file logs/PAUSE. The running training stops after the epoch it is
+  in (validated and saved), its process exits and frees the GPU, and the queue waits.
+  Delete logs/PAUSE and the queue resumes the run from last.pt within 20 seconds. Every
+  pause and resume is noted with its time. No new run starts while the file exists.
+- While the queue runs, per-process GPU memory is appended every 20 seconds to
+  logs/gpu_history.csv (scripts/gpu_history.py).
 - Refuses to start if another queue holds logs/queue.lock or if nvidia-smi shows a Python
   process on the GPU.
 - This script reads no dataset file at all; the test split is never read.
@@ -24,20 +30,26 @@ import ctypes
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import common_t2 as c
+import gpu_history
 
 QUEUE_YAML = c.ROOT / "configs" / "runs" / "queue.yaml"
 STATUS = c.LOGS / "queue_status.json"
 LOCK = c.LOGS / "queue.lock"
 QUEUE_MD = c.ROOT / "docs" / "agent-log" / "gpu-queue.md"
 POLL_SECONDS = 20
+GPU_HISTORY_SECONDS = 20
 EXIT_GRACE_SECONDS = 120   # time a finished training process gets to exit by itself
 STALL_SECONDS = 20 * 60    # no log output for this long counts as a hang
 MAX_RESUMES = 3            # per run, after failures with a checkpoint on disk
 RETRY_WAIT_SECONDS = 60
+EXTRA_ARGS = []            # extra arguments for train_run.py (tests only)
+PAUSE_FILE = c.LOGS / "PAUSE"
+PAUSE_EXIT = 75            # exit code of train_run.py when it stops for a pause
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -85,6 +97,14 @@ def gpu_snapshot():
         return out
     except Exception:
         return ""
+
+
+def gpu_history_loop():
+    """Runs in a background thread for the life of the queue, pauses included."""
+    while True:
+        t = time.time()
+        gpu_history.sample()
+        time.sleep(max(1.0, GPU_HISTORY_SECONDS - (time.time() - t)))
 
 
 def keep_awake(on):
@@ -144,6 +164,7 @@ def run_once(entry, rec, status, batch=None):
     offset = log_path.stat().st_size if log_path.exists() else 0
     cmd = [sys.executable, str(c.ROOT / "scripts" / "train_run.py"),
            str(c.ROOT / entry["config"])]
+    cmd += EXTRA_ARGS
     if batch:
         cmd += ["--batch", str(batch)]
     env = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1")
@@ -164,7 +185,7 @@ def run_once(entry, rec, status, batch=None):
             time.sleep(POLL_SECONDS)
             # Watchdog. Only ever stops the training process this queue started.
             why = None
-            if (run_dir / "DONE").exists() or (run_dir / "FAILED").exists():
+            if any((run_dir / m).exists() for m in ("DONE", "FAILED", "PAUSED")):
                 marked_at = marked_at or time.time()
                 if time.time() - marked_at > EXIT_GRACE_SECONDS:
                     why = "did not exit after writing its result"
@@ -193,6 +214,29 @@ def run_once(entry, rec, status, batch=None):
     return proc.returncode, offset
 
 
+def wait_while_paused(rec, status, what):
+    """Block while logs/PAUSE exists. Returns True if there was a pause."""
+    if not PAUSE_FILE.exists():
+        return False
+    run_id = rec["run_id"]
+    note = "%s: paused at %s (%s); waiting for logs/PAUSE to be removed" % (run_id, c.now(), what)
+    rec.setdefault("notes", []).append(note)
+    log(note)
+    before = rec.get("status", "")
+    rec["status"] = "paused"
+    status["state"] = "paused"
+    save(status)
+    while PAUSE_FILE.exists():
+        time.sleep(POLL_SECONDS)
+    note = "%s: pause ended at %s" % (run_id, c.now())
+    rec["notes"].append(note)
+    log(note)
+    rec["status"] = before
+    status["state"] = "running"
+    save(status)
+    return True
+
+
 def run_entry(entry, rec, status):
     cfg = c.load_yaml(c.ROOT / entry["config"])
     run_id = cfg["run_id"]
@@ -203,6 +247,7 @@ def run_entry(entry, rec, status):
         rec.setdefault("notes", []).append("%s: already done, skipped at %s" % (run_id, c.now()))
         log("%s already done, skipped" % run_id)
         return
+    wait_while_paused(rec, status, "before the run started")
     resumed = (run_dir / "weights" / "last.pt").exists()
     rec.update(status="running" + (" (resumed)" if resumed else ""), end="")
     rec.setdefault("start", c.now())
@@ -218,10 +263,19 @@ def run_entry(entry, rec, status):
         if (run_dir / "DONE").exists():  # the row is written, whatever the exit code
             rec["status"] = "done"
             break
+        if (run_dir / "PAUSED").exists() and not (run_dir / "FAILED").exists():
+            # train_run.py stopped after an epoch because logs/PAUSE exists; not a failure
+            st = c.read_json(run_dir / "run_state.json")
+            if not wait_while_paused(rec, status, "stopped " + str(st.get("paused_at", ""))):
+                log("%s: logs/PAUSE already removed; resuming" % run_id)
+            rec["status"] = "running (resumed after pause)"
+            save(status)
+            continue
         if not (run_dir / "FAILED").exists():  # died without writing its row
             subprocess.run([sys.executable, str(c.ROOT / "scripts" / "train_run.py"),
                             str(c.ROOT / entry["config"]), "--record-failure",
-                            "process ended with exit code %s and no result" % code],
+                            "process ended with exit code %s and no result" % code]
+                           + EXTRA_ARGS,
                            cwd=c.ROOT, creationflags=NO_WINDOW)
         reason = (run_dir / "FAILED").read_text(encoding="utf-8").strip() \
             if (run_dir / "FAILED").exists() else "exit code %s" % code
@@ -260,7 +314,16 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--detached", action="store_true",
                     help="send this script's own output to logs/queue.out")
+    ap.add_argument("--queue-file", help="another queue file (for tests)")
+    ap.add_argument("--status-file", help="another status file (for tests)")
+    ap.add_argument("--queue-md", help="another queue table file (for tests)")
+    ap.add_argument("--results-csv", help="passed to train_run.py (for tests)")
     args = ap.parse_args()
+    global QUEUE_YAML, STATUS, QUEUE_MD, EXTRA_ARGS
+    QUEUE_YAML = Path(args.queue_file).resolve() if args.queue_file else QUEUE_YAML
+    STATUS = Path(args.status_file).resolve() if args.status_file else STATUS
+    QUEUE_MD = Path(args.queue_md).resolve() if args.queue_md else QUEUE_MD
+    EXTRA_ARGS = ["--results-csv", args.results_csv] if args.results_csv else []
     os.chdir(c.ROOT)
     c.LOGS.mkdir(exist_ok=True)
     if args.detached:
@@ -299,6 +362,7 @@ def main():
     atexit.register(lambda: LOCK.exists() and LOCK.unlink())
     keep_awake(True)
     atexit.register(keep_awake, False)
+    threading.Thread(target=gpu_history_loop, daemon=True).start()
 
     old = {r["run_id"]: r for r in c.read_json(STATUS).get("runs", [])}
     status = {"state": "running", "queue_pid": os.getpid(), "started": c.now(), "ended": "",

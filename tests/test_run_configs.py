@@ -8,7 +8,7 @@ import pytest
 YAML = pytest.importorskip("ultralytics.utils").YAML
 
 RUNS = Path(__file__).resolve().parents[1] / "configs" / "runs"
-NAMES = ["r1_baseline", "r2_960", "r3_lr", "r4_aug"]
+NAMES = ["r1_baseline", "r2_960", "r3_lr", "r4_aug", "r5_1280", "r1_seed1"]
 
 
 def load(name):

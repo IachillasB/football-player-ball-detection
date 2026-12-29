@@ -14,10 +14,14 @@ Usage (from anywhere; paths are resolved against the repository root):
   when the run fails. Rows are never written by hand.
 - runs/<run_id>/run_state.json holds progress (epoch, minutes, peak memory); DONE or
   FAILED marks the outcome for scripts/run_queue.py.
+- Pause: if logs/PAUSE exists when an epoch has been validated and saved, the process
+  writes runs/<run_id>/PAUSED and exits with code 75, freeing the GPU. Starting the same
+  command again resumes from last.pt. The last epoch is never paused.
 """
 import argparse
 import csv
 import logging
+import os
 import re
 import sys
 import time
@@ -28,6 +32,8 @@ import common_t2 as c  # sets YOLO_CONFIG_DIR; import before ultralytics
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 SMOKE_FRACTION = 0.1
+PAUSE_FILE = c.LOGS / "PAUSE"
+PAUSE_EXIT = 75
 VAL_SPLIT = "val"
 
 
@@ -104,6 +110,16 @@ def make_callbacks(state, state_path, base_seconds, t_start):
             state["last_epoch_val_seconds"] = t - marks["train_end"]
         state["updated"] = c.now()
         save()
+        # The checkpoint of this epoch is on disk before this callback runs.
+        if PAUSE_FILE.exists() and epoch < trainer.epochs:
+            state["paused_at"] = "%s after epoch %d" % (c.now(), epoch)
+            state["train_seconds"] = base_seconds + (time.time() - t_start)
+            save()
+            (state_path.parent / "PAUSED").write_text(state["paused_at"] + "\n", encoding="utf-8")
+            print("paused: logs/PAUSE exists; stopped %s" % state["paused_at"], flush=True)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(PAUSE_EXIT)
 
     return {"on_train_epoch_start": on_train_epoch_start,
             "on_train_batch_end": on_train_batch_end,
@@ -119,7 +135,8 @@ def base_row(cfg, config_path, state, batch):
         changed += "; batch really used: %s (config: %s)" % (used, t["batch"])
     return {
         "run_id": cfg["run_id"],
-        "git_commit": c.git_commit(),
+        # the commit the run started under, where recorded (runs after R4); else HEAD now
+        "git_commit": state.get("git_commit_at_start") or c.git_commit(),
         "config": c.rel(config_path),
         "data_manifest_sha256": c.manifest_sha256(),
         "model": t["model"],
@@ -153,7 +170,6 @@ def main():
                     help="do not train; append a failed row with this status")
     args = ap.parse_args()
 
-    import os
     config_path = Path(args.config).resolve()
     cfg = load_config(config_path)
     os.chdir(c.ROOT)  # the Ultralytics settings use a relative weights folder
@@ -206,11 +222,16 @@ def main():
 
         if not trained:
             if not resume:
-                state = {"run_id": run_id, "started": c.now()}
+                state = {"run_id": run_id, "started": c.now(),
+                         "git_commit_at_start": c.git_commit()}
             state["resumed"] = state.get("resumed", 0) + (1 if resume else 0)
             if resume:
+                paused = run_dir / "PAUSED"
                 state.setdefault("resume_times", []).append(
-                    "%s after epoch %d" % (c.now(), n_logged))
+                    "%s after epoch %d (%s)" % (c.now(), n_logged,
+                                                "pause" if paused.exists() else "failure"))
+                if paused.exists():
+                    paused.unlink()
             c.write_json(state_path, state)
             base_seconds = state.get("train_seconds", 0)
             t_start = time.time()
@@ -278,7 +299,6 @@ if __name__ == "__main__":
     code = main()
     # Leave without the interpreter's normal shutdown: after a CUDA error the process
     # was seen to hang there, holding GPU memory, with its row already written.
-    import os
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code or 0)

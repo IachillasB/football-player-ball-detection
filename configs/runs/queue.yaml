@@ -11,3 +11,9 @@ runs:
     est_minutes: 76
   - config: configs/runs/r4_aug.yaml
     est_minutes: 76
+  # Added after R1 to R4 had finished (see README.md)
+  - config: configs/runs/r5_1280.yaml
+    est_minutes: 260
+    oom_retry_batch: 2      # used only if the run fails with out-of-memory before epoch 1 ends
+  - config: configs/runs/r1_seed1.yaml
+    est_minutes: 64

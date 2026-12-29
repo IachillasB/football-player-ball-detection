@@ -31,9 +31,30 @@ in `weights/` (not in git). The SHA-256 above is of that file.
 | R2 | `r2_960.yaml` | 960 px with batch 8 | `imgsz`, `batch` |
 | R3 | `r3_lr.yaml` | lr0 0.0003 | `lr0` |
 | R4 | `r4_aug.yaml` | Augmentation bundle: scale 0.9 and mixup 0.1 together | `scale`, `mixup` |
+| R5 | `r5_1280.yaml` | 1280 px with batch 4 (added later, see below) | `imgsz`, `batch` |
+| R1 seed 1 | `r1_seed1.yaml` | Seed 1; noise check, not a candidate for winner (added later) | `seed` |
 
-`tests/test_run_configs.py` checks that R2, R3 and R4 differ from R1 in exactly the keys
-listed in their `changed_keys`.
+`tests/test_run_configs.py` checks that every run differs from R1 in exactly the keys
+listed in its `changed_keys`.
+
+### Runs added after R1 to R4 had been seen
+
+R5 and the seed repeat were added on 29 December 2026 after the results of R1 to R4 were
+known and the first audit (`docs/agent-log/T2-audit-1.md`) had accepted them. They are
+not part of the plan that was fixed before the first runs. Why they were added:
+
+- **R5** (1280 px with batch 4): the project plan asks for a baseline and four tuning
+  runs, and R2 to R4 are three. R5 is the plan's own optional fifth run. Like R2 it
+  changes image size and batch together, so it is "1280 px with batch 4", not "1280 px".
+  Batch 4 is the largest of the planned 2 to 4; a trial with a full validation pass
+  ran within the card's memory.
+- **R1 seed 1**: a repeat of the baseline with only `seed` changed, to estimate how much
+  two runs of the same setting differ. It is a noise check. It is **not a candidate
+  for winner**, whatever its numbers.
+
+Because R5 was chosen after R2's result (larger images helped the ball) was known, a
+win of R5 is a result of looking at validation one more time; the test split is what
+checks it.
 
 Notes on the differences:
 
@@ -50,7 +71,7 @@ Notes on the differences:
   the source) and `mixup` 0.0 to 0.1 (one image in ten blended with another).
   `copy_paste` was not used because it needs segmentation masks, which this dataset
   does not have.
-- **R5** (1280 px) is not run.
+- **R5** changes two keys for the same reason as R2. At 1280 px the batch is 4.
 
 ## Winner rule
 
@@ -60,13 +81,17 @@ Fixed before any run started:
 > runs whose player AP50 on the validation split is no more than one point (0.01) below
 > R1's.
 
+The rule is unchanged. Candidates are R1 to R5. The seed repeat of R1 is excluded: it
+exists to measure noise, and choosing the better of two seeds would be selection on
+chance.
+
 The numbers are those of the row that `scripts/train_run.py` appends to `results.csv`:
 `best.pt` of the run, validated with `split="val"` at the run's own image size. The test
 split is not read by any script here and plays no part in the choice.
 
 Each setting was run once, with seed 0. Two runs that differ only in seed can differ by
-a point of AP or more, so small differences between runs may be chance. No repeat with
-another seed was run.
+a point of AP or more, so small differences between runs may be chance. The only repeat
+with another seed is the one of R1 (seed 1).
 
 ## Timing and the number of epochs
 
@@ -86,7 +111,12 @@ timed. From these, 26 epochs were chosen for all four runs (patience 26), estima
 76 minutes for each 640 px run and 157 minutes for R2, so that the queue fits the
 time available with a margin. R2 keeps batch 8 because that leaves memory free on the card.
 
-In the smoke tests ball AP50 was 0.000 to 0.052 and player AP50 0.86 to 0.90 after one
+R5, measured the same way on 29 December 2026 after R1 to R4: 0.153 s per iteration at
+1280 px with batch 4, 3,592 iterations per full epoch, an estimated 600 s per epoch with
+validation and about 4.3 hours for 26 epochs. PyTorch peak memory 3,012 MB. The trial included a full validation pass at
+the in-training validation batch (8, twice the training batch).
+
+In the smoke tests of R1 to R4 ball AP50 was 0.000 to 0.052 and player AP50 0.86 to 0.90 after one
 epoch on a tenth of the data.
 
 ## R0, the pretrained model without training
@@ -111,6 +141,15 @@ only because of detection quality.
   failed attempt before it has its own row.
 - `logs/<run_id>.log`, `logs/queue_status.json`: outputs of the queue (not in git; the
   logs contain absolute paths of the training machine).
+- `git_commit` column: for R0 to R4 it is HEAD when the row was written (R1 started
+  under `d060450` and shows `581380e`; no file that training loads differs between the
+  two). For runs after R4 it is the commit the run started under.
+- `logs/gpu_history.csv` (not in git): GPU memory of the training process, appended
+  every 20 seconds while the queue runs. Added after two unexplained out-of-memory errors.
+- Pause: creating the file `logs/PAUSE` stops the running training after the epoch it
+  is in and frees the GPU; deleting the file resumes it from `last.pt`. Pauses and
+  resumes are noted with their times in `docs/agent-log/gpu-queue.md` and in the
+  `status` column.
 - `docs/runs/<run_id>/`: the evidence that is in git, copied by
   `scripts/export_run_evidence.py` after a run: `args.yaml`, the per-epoch `epochs.csv`,
   `final_validation.json` (per-class metrics, optimizer line, batch really used,
