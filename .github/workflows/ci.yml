@@ -25,6 +25,6 @@ jobs:
       - name: Install test tools
         run: python -m pip install pytest==8.3.4
       - name: Byte-compile scripts
-        run: python -m compileall -q scripts tests infer.py postprocess.py conftest.py
+        run: python -m compileall -q scripts tests infer.py postprocess.py evaluate.py metrics.py benchmark.py conftest.py
       - name: Run tests
         run: python -m pytest -q

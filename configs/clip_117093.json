@@ -1,0 +1,10 @@
+{
+  "description": "Settings for the hand-labelled stretch of SoccerTrack v2 clip 117093 (4096x1080, fixed panoramic camera). Every value here was fixed BEFORE any model output on the clip was looked at; none was tuned on the clip. roi: the rectangle that holds every supplied player box of the whole clip (x 381 to 3542, y 125 to 716, from the supplied annotation file), widened outwards to multiples of 32. imgsz equals the roi width, so the detector sees the pitch at the scale of the video, one pixel per pixel: at 640 for the whole 4096 px frame a ball of about 6 px would be under 1 px. thresholds: PLACEHOLDERS, to be replaced by the values that `evaluate.py val` chooses on H250 validation for the chosen model (configs/eval_thresholds.json). ball.max_speed: 0.3 analysed widths per second = 970 px/s = 39 px per frame; the players span about 3160 px along a pitch of roughly 100 m, so this is about 31 m/s, the speed of a hard shot. min_hits and max_gap_s are the starting values of T3, kept as they are. See docs/agent-log/T4-handoff.md for why nothing is tuned on video.",
+  "class_map": {"0": "ball", "1": "player"},
+  "detect": {"imgsz": 3232, "conf": 0.05, "iou": 0.7, "agnostic_nms": false, "max_det": 300, "precision": 32, "roi": [352, 96, 3232, 640]},
+  "tracker": {"tracker_type": "bytetrack", "track_high_thresh": 0.25, "track_low_thresh": 0.1, "new_track_thresh": 0.25, "track_buffer": 30, "match_thresh": 0.8, "fuse_score": true},
+  "cut_threshold": null,
+  "thresholds": {"player": 0.25, "ball": 0.25},
+  "player": {"min_track_frames": 3, "keep_untracked": false},
+  "ball": {"track_filter": true, "max_speed": 0.3, "min_hits": 3, "max_gap_s": 0.2, "interpolate": true}
+}

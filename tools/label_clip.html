@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Label the ball and referees</title>
+<!--
+Labelling tool for the hand-labelled clip (see docs/labelling.md).
+
+One file, no network access, no dependencies: open it in Chrome or Edge straight from the
+disk. It reads a folder written by scripts/extract_clip_frames.py and writes one JSON
+file through the browser's download. The frames never leave the computer.
+
+No model output is shown or used. The supplied player boxes are drawn so that the people
+without a box (referees, staff) stand out.
+
+The code between "PURE" and "END PURE" has no access to the page and is what the checks
+in docs/labelling.md exercise: interpolation between referee keyframes and the export.
+-->
+<style>
+  html, body { margin: 0; background: #16181c; color: #e6e6e6; font: 14px/1.4 system-ui, sans-serif; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 6px 10px; background: #22252b; }
+  #bar button, #bar label.btn { background: #3a3f48; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 4px 9px; cursor: pointer; font: inherit; }
+  #bar button.on { background: #1f6feb; border-color: #1f6feb; }
+  #bar input[type=file] { display: none; }
+  #status { margin-left: auto; }
+  #overview { display: block; width: 100%; cursor: pointer; background: #000; }
+  #view { display: block; width: 100%; background: #000; cursor: crosshair; }
+  #help { padding: 6px 10px; color: #b8bcc4; }
+  #help b { color: #fff; }
+  kbd { background: #3a3f48; border-radius: 3px; padding: 0 5px; font: 12px monospace; color: #fff; }
+  .ok { color: #6fdc8c; } .todo { color: #ffb84d; }
+  #msg { color: #ff8080; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <label class="btn">1. Open frames folder<input id="folder" type="file" webkitdirectory multiple></label>
+  <label class="btn">Continue from a saved file<input id="import" type="file" accept=".json"></label>
+  <span>Mode:</span>
+  <button id="m-ball" class="on">Ball (B)</button>
+  <button id="m-ref">Referee (R)</button>
+  <button id="m-ign">Ignore region (I)</button>
+  <span id="refid"></span>
+  <label><input id="checked" type="checkbox"> I looked at every frame and every referee has a box</label>
+  <button id="export">Save labels file</button>
+  <span id="status">No folder opened.</span>
+</div>
+<canvas id="overview" height="90"></canvas>
+<canvas id="view"></canvas>
+<div id="help">
+  <span id="msg"></span>
+  <b>Ball:</b> click the centre of the ball, the next frame opens.
+  <kbd>H</kbd> hidden behind a player, <kbd>O</kbd> out of the picture, <kbd>[</kbd> <kbd>]</kbd> box size.
+  <b>Referee:</b> pick a number <kbd>1</kbd>-<kbd>6</kbd>, drag a box every 10 frames or so and on the first and last frame;
+  the frames between are filled in a straight line (dashed), redraw where it drifts.
+  <b>Ignore:</b> drag a region over people who are neither players nor referees (all frames).
+  <kbd>&larr;</kbd> <kbd>&rarr;</kbd> frame, <kbd>Shift</kbd>+arrow 10 frames, <kbd>U</kbd> first frame without ball label,
+  <kbd>X</kbd> delete, wheel zoom, right button drag to move.
+</div>
+<script>
+"use strict";
+// ---------------------------------------------------------------- PURE
+// Referee keyframes: {id: {frame: [x1, y1, x2, y2]}}. A referee exists from the first to
+// the last keyframe; between two keyframes the box moves in a straight line.
+function refereeBox(keys, frame) {
+  const frames = Object.keys(keys).map(Number).sort((a, b) => a - b);
+  if (!frames.length || frame < frames[0] || frame > frames[frames.length - 1]) return null;
+  if (keys[frame]) return { xyxy: keys[frame].slice(), source: "hand" };
+  let before = frames[0], after = frames[frames.length - 1];
+  for (const f of frames) { if (f < frame) before = f; if (f > frame) { after = f; break; } }
+  const w = (frame - before) / (after - before);
+  return { xyxy: keys[before].map((v, i) => round1(v + (keys[after][i] - v) * w)), source: "interpolated" };
+}
+function round1(v) { return Math.round(v * 10) / 10; }
+function ballBox(label) {            // {state, x, y, size} -> [x1, y1, x2, y2] or null
+  if (!label || label.state !== "visible") return null;
+  const h = label.size / 2;
+  return [round1(label.x - h), round1(label.y - h), round1(label.x + h), round1(label.y + h)];
+}
+// The exported document. Coordinates are pixels of the whole video frame.
+function buildExport(info, ball, referees, ignore, checked, today) {
+  const labels = [];
+  for (let f = info.first_frame; f < info.first_frame + info.frames; f++) {
+    const b = ball[f];
+    const refs = [];
+    for (const id of Object.keys(referees).sort()) {
+      const r = refereeBox(referees[id], f);
+      if (r) refs.push({ id: Number(id), xyxy: r.xyxy, source: r.source });
+    }
+    labels.push({ frame: f, ball_state: b ? b.state : null, ball: ballBox(b),
+                  referees: refs, referees_done: !!checked, ignore: ignore.map(r => r.slice()) });
+  }
+  return {
+    format: "clip-labels-1", video: info.video, width: info.width, height: info.height,
+    fps: info.fps, first_frame: info.first_frame, frames: info.frames, roi: info.roi,
+    method: {
+      tool: "tools/label_clip.html",
+      ball: "by hand: one click on the centre of the ball in every frame; the box is a square of a size the labeller set by eye; frames where the ball is hidden or out of the picture are marked and have no box",
+      referees: "by hand: boxes drawn on keyframes (source hand), straight-line interpolation between keyframes (source interpolated), every frame checked by eye",
+      players: "not labelled here: the boxes supplied with the dataset are used",
+      ignore: "regions drawn by hand over people who are neither players nor referees; the same regions apply to every frame",
+      model_output_used: false,
+      labelled_on: today
+    },
+    labels: labels
+  };
+}
+// Read an exported document back into the editor's state.
+function readExport(doc) {
+  const ball = {}, referees = {};
+  for (const e of doc.labels) {
+    if (e.ball_state === "visible") {
+      ball[e.frame] = { state: "visible", x: (e.ball[0] + e.ball[2]) / 2, y: (e.ball[1] + e.ball[3]) / 2,
+                        size: round1(e.ball[2] - e.ball[0]) };
+    } else if (e.ball_state) ball[e.frame] = { state: e.ball_state };
+    for (const r of e.referees) if (r.source === "hand") (referees[r.id] = referees[r.id] || {})[e.frame] = r.xyxy.slice();
+  }
+  return { ball: ball, referees: referees, ignore: doc.labels.length ? doc.labels[0].ignore.map(r => r.slice()) : [],
+           checked: doc.labels.length > 0 && doc.labels.every(e => e.referees_done) };
+}
+// ---------------------------------------------------------------- END PURE
+
+const $ = id => document.getElementById(id);
+const view = $("view"), vctx = view.getContext("2d"), over = $("overview"), octx = over.getContext("2d");
+let info = null, players = {}, files = {}, cache = new Map();
+let ball = {}, referees = {}, ignore = [], frame = 0, mode = "ball", refId = 1, ballSize = 8;
+let zoom = 1, ox = 0, oy = 0, drag = null, pan = null, image = null;
+
+function storeKey() { return "clip-labels:" + info.video + ":" + info.first_frame + ":" + info.frames; }
+function save() { if (info) localStorage.setItem(storeKey(), JSON.stringify(currentExport())); }
+function currentExport() {
+  return buildExport(info, ball, referees, ignore, $("checked").checked, new Date().toISOString().slice(0, 10));
+}
+function last() { return info.first_frame + info.frames - 1; }
+
+$("folder").addEventListener("change", async ev => {
+  const list = Array.from(ev.target.files), byName = {};
+  for (const f of list) byName[f.name] = f;
+  if (!byName["frames.json"] || !byName["players.json"]) { say("This folder has no frames.json and players.json. Choose the folder that extract_clip_frames.py wrote."); return; }
+  info = JSON.parse(await byName["frames.json"].text());
+  players = JSON.parse(await byName["players.json"].text());
+  files = {}; cache.clear();
+  for (let f = info.first_frame; f <= last(); f++) {
+    const name = "frame_" + String(f).padStart(6, "0") + ".png";
+    if (!byName[name]) { say("Missing " + name); info = null; return; }
+    files[f] = byName[name];
+  }
+  ball = {}; referees = {}; ignore = []; $("checked").checked = false;
+  const stored = localStorage.getItem(storeKey());
+  if (stored) load(JSON.parse(stored));
+  frame = info.first_frame; zoom = 0; say("");
+  resize(); go(firstUnlabelled());
+});
+$("import").addEventListener("change", async ev => {
+  if (!info) { say("Open the frames folder first."); return; }
+  const doc = JSON.parse(await ev.target.files[0].text());
+  if (doc.format !== "clip-labels-1" || doc.first_frame !== info.first_frame || doc.frames !== info.frames || doc.video !== info.video) {
+    say("That file belongs to other frames."); return; }
+  load(doc); save(); go(firstUnlabelled());
+});
+function load(doc) {
+  const s = readExport(doc);
+  ball = s.ball; referees = s.referees; ignore = s.ignore; $("checked").checked = s.checked;
+  for (const f in ball) if (ball[f].size) ballSize = ball[f].size;
+}
+$("export").addEventListener("click", () => {
+  if (!info) return;
+  const doc = currentExport(), missing = doc.labels.filter(e => !e.ball_state).length;
+  const blob = new Blob([JSON.stringify(doc, null, 1) + "\n"], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "clip_" + info.video.replace(/\.[^.]+$/, "") + "_labels.json";
+  a.click();
+  say(missing ? missing + " frames still have no ball label; the file is saved but not complete."
+      : !$("checked").checked ? "Saved, but the referee check box is not ticked, so the file counts as not complete." : "");
+});
+$("checked").addEventListener("change", () => { save(); draw(); });
+for (const [id, m] of [["m-ball", "ball"], ["m-ref", "ref"], ["m-ign", "ign"]]) $(id).addEventListener("click", () => setMode(m));
+function setMode(m) {
+  mode = m;
+  $("m-ball").className = m === "ball" ? "on" : ""; $("m-ref").className = m === "ref" ? "on" : ""; $("m-ign").className = m === "ign" ? "on" : "";
+  draw();
+}
+function say(text) { $("msg").textContent = text ? text + " " : ""; }
+function firstUnlabelled() {
+  for (let f = info.first_frame; f <= last(); f++) if (!ball[f]) return f;
+  return frame || info.first_frame;
+}
+
+async function bitmap(f) {
+  if (!cache.has(f)) {
+    cache.set(f, createImageBitmap(files[f]));
+    if (cache.size > 16) { const old = cache.keys().next().value; cache.delete(old); }
+  }
+  return cache.get(f);
+}
+async function go(f) {
+  if (!info) return;
+  frame = Math.max(info.first_frame, Math.min(last(), f));
+  const wanted = frame;
+  const bmp = await bitmap(frame);
+  if (wanted !== frame) return;
+  image = bmp;
+  for (let k = 1; k <= 3; k++) if (frame + k <= last()) bitmap(frame + k);
+  follow(); draw();
+}
+function resize() {
+  over.width = over.clientWidth;
+  over.height = info ? Math.round(Math.min(170, over.width * info.roi[3] / info.roi[2])) : 90;
+  view.width = view.clientWidth; view.height = Math.max(300, window.innerHeight - view.getBoundingClientRect().top - 100);
+  if (info && !zoom) { zoom = Math.max(view.width / info.roi[2], 2); ox = 0; oy = 0; }
+  clampView(); draw();
+}
+window.addEventListener("resize", resize);
+function clampView() {
+  if (!info) return;
+  const w = view.width / zoom, h = view.height / zoom;
+  ox = Math.max(0, Math.min(Math.max(0, info.roi[2] - w), ox));
+  oy = Math.max(0, Math.min(Math.max(0, info.roi[3] - h), oy));
+}
+// Keep the last known ball position in view, so that the next click is one click.
+function follow() {
+  let b = null;
+  for (let f = frame; f >= info.first_frame && f > frame - 30; f--) if (ball[f] && ball[f].state === "visible") { b = ball[f]; break; }
+  if (!b) return;
+  const x = b.x - info.roi[0], y = b.y - info.roi[1], w = view.width / zoom, h = view.height / zoom;
+  if (x < ox + w * 0.2 || x > ox + w * 0.8) ox = x - w / 2;
+  if (y < oy + h * 0.15 || y > oy + h * 0.85) oy = y - h / 2;
+  clampView();
+}
+// Frame pixels <-> canvas pixels. Labels are kept in pixels of the whole video frame.
+function toCanvas(x, y) { return [(x - info.roi[0] - ox) * zoom, (y - info.roi[1] - oy) * zoom]; }
+function toFrame(cx, cy) { return [cx / zoom + ox + info.roi[0], cy / zoom + oy + info.roi[1]]; }
+function rect(ctx, b, colour, dash, width) {
+  const [x1, y1] = toCanvas(b[0], b[1]), [x2, y2] = toCanvas(b[2], b[3]);
+  ctx.save(); ctx.strokeStyle = colour; ctx.lineWidth = width || 1.5; ctx.setLineDash(dash || []);
+  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1); ctx.restore();
+  return [x1, y1];
+}
+function draw() {
+  vctx.fillStyle = "#000"; vctx.fillRect(0, 0, view.width, view.height);
+  octx.fillStyle = "#000"; octx.fillRect(0, 0, over.width, over.height);
+  if (!info || !image) return;
+  vctx.imageSmoothingEnabled = zoom < 1;
+  vctx.drawImage(image, ox, oy, view.width / zoom, view.height / zoom, 0, 0, view.width, view.height);
+  for (const p of players[frame] || []) rect(vctx, p.slice(1), "rgba(90,220,120,0.8)", [], 1);
+  for (const r of ignore) rect(vctx, r, "rgba(200,200,200,0.9)", [2, 4], 2);
+  vctx.font = "13px system-ui";
+  for (const id of Object.keys(referees)) {
+    const r = refereeBox(referees[id], frame);
+    if (!r) continue;
+    const [x, y] = rect(vctx, r.xyxy, "#ffd23f", r.source === "hand" ? [] : [6, 4], 2);
+    vctx.fillStyle = "#ffd23f"; vctx.fillText("ref " + id + (r.source === "hand" ? "" : " (filled in)"), x, y - 4);
+  }
+  const b = ball[frame], box = ballBox(b);
+  if (box) {
+    rect(vctx, box, "#ff3b3b", [], 1.5);
+    const [cx, cy] = toCanvas(b.x, b.y);
+    vctx.strokeStyle = "#ff3b3b"; vctx.beginPath(); vctx.arc(cx, cy, Math.max(14, b.size * zoom), 0, 7); vctx.stroke();
+  }
+  if (drag) rect(vctx, [drag.x1, drag.y1, drag.x2, drag.y2], "#fff", [3, 3], 1);
+  // overview: the whole region, the supplied players as dots, the part in view
+  const s = Math.min(over.width / info.roi[2], over.height / info.roi[3]);
+  octx.drawImage(image, 0, 0, info.roi[2] * s, info.roi[3] * s);
+  octx.strokeStyle = "#fff"; octx.lineWidth = 2;
+  octx.strokeRect(ox * s, oy * s, Math.min(info.roi[2], view.width / zoom) * s, Math.min(info.roi[3], view.height / zoom) * s);
+  if (box) { octx.fillStyle = "#ff3b3b"; octx.beginPath(); octx.arc((b.x - info.roi[0]) * s, (b.y - info.roi[1]) * s, 4, 0, 7); octx.fill(); }
+  // status
+  const done = Object.keys(ball).length, state = b ? (b.state === "visible" ? "ball marked" : "ball " + b.state) : "ball NOT labelled";
+  $("status").innerHTML = "Frame " + frame + " (" + (frame - info.first_frame + 1) + " of " + info.frames + "): <span class='" + (b ? "ok" : "todo") + "'>" + state + "</span>"
+    + " &nbsp; ball labels <span class='" + (done === info.frames ? "ok" : "todo") + "'>" + done + "/" + info.frames + "</span>"
+    + " &nbsp; referees " + Object.keys(referees).length + " &nbsp; ball box " + ballSize + " px";
+  $("refid").textContent = mode === "ref" ? "drawing referee " + refId : "";
+}
+
+function mouse(ev) { const r = view.getBoundingClientRect(); return [(ev.clientX - r.left) * view.width / r.width, (ev.clientY - r.top) * view.height / r.height]; }
+view.addEventListener("contextmenu", ev => ev.preventDefault());
+view.addEventListener("mousedown", ev => {
+  if (!info) return;
+  const [cx, cy] = mouse(ev), [x, y] = toFrame(cx, cy);
+  if (ev.button !== 0) { pan = { cx: cx, cy: cy, ox: ox, oy: oy }; return; }
+  if (mode === "ball") {
+    ball[frame] = { state: "visible", x: round1(x), y: round1(y), size: ballSize };
+    save(); if (frame < last()) go(frame + 1); else draw();
+  } else drag = { x1: x, y1: y, x2: x, y2: y };
+});
+view.addEventListener("mousemove", ev => {
+  const [cx, cy] = mouse(ev);
+  if (pan) { ox = pan.ox - (cx - pan.cx) / zoom; oy = pan.oy - (cy - pan.cy) / zoom; clampView(); draw(); }
+  if (drag) { [drag.x2, drag.y2] = toFrame(cx, cy); draw(); }
+});
+window.addEventListener("mouseup", () => {
+  pan = null;
+  if (!drag) return;
+  const b = [Math.min(drag.x1, drag.x2), Math.min(drag.y1, drag.y2), Math.max(drag.x1, drag.x2), Math.max(drag.y1, drag.y2)].map(round1);
+  drag = null;
+  if (b[2] - b[0] >= 3 && b[3] - b[1] >= 3) {
+    if (mode === "ref") (referees[refId] = referees[refId] || {})[frame] = b; else ignore.push(b);
+    $("checked").checked = false; save();
+  }
+  draw();
+});
+view.addEventListener("wheel", ev => {
+  if (!info) return;
+  ev.preventDefault();
+  const [cx, cy] = mouse(ev), before = [cx / zoom + ox, cy / zoom + oy];
+  zoom = Math.max(view.width / info.roi[2], Math.min(12, zoom * (ev.deltaY < 0 ? 1.25 : 0.8)));
+  ox = before[0] - cx / zoom; oy = before[1] - cy / zoom; clampView(); draw();
+}, { passive: false });
+over.addEventListener("mousedown", ev => {
+  if (!info) return;
+  const r = over.getBoundingClientRect(), s = Math.min(over.width / info.roi[2], over.height / info.roi[3]);
+  ox = (ev.clientX - r.left) * over.width / r.width / s - view.width / zoom / 2;
+  oy = (ev.clientY - r.top) * over.height / r.height / s - view.height / zoom / 2;
+  clampView(); draw();
+});
+window.addEventListener("keydown", ev => {
+  if (!info || ev.ctrlKey || ev.metaKey) return;
+  const k = ev.key.toLowerCase(), step = ev.shiftKey ? 10 : 1;
+  if (k === "arrowright" || k === "d") go(frame + step);
+  else if (k === "arrowleft" || k === "a") go(frame - step);
+  else if (k === "b") setMode("ball"); else if (k === "r") setMode("ref"); else if (k === "i") setMode("ign");
+  else if (k >= "1" && k <= "6") { refId = Number(k); setMode("ref"); }
+  else if (k === "h" || k === "o") { ball[frame] = { state: k === "h" ? "hidden" : "out" }; save(); if (frame < last()) go(frame + 1); else draw(); }
+  else if (k === "[" || k === "]") { ballSize = Math.max(3, Math.min(40, ballSize + (k === "]" ? 1 : -1))); if (ball[frame] && ball[frame].state === "visible") { ball[frame].size = ballSize; save(); } draw(); }
+  else if (k === "u") go(firstUnlabelled());
+  else if (k === "x") {
+    if (mode === "ball") delete ball[frame];
+    else if (mode === "ref" && referees[refId]) { delete referees[refId][frame]; if (!Object.keys(referees[refId]).length) delete referees[refId]; }
+    else if (mode === "ign") ignore.pop();
+    $("checked").checked = $("checked").checked && mode === "ball"; save(); draw();
+  } else return;
+  ev.preventDefault();
+});
+resize();
+</script>
+</body>
+</html>

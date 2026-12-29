@@ -38,7 +38,7 @@ TRACKER_DEFAULTS = {
     "new_track_thresh": 0.25, "track_buffer": 30, "match_thresh": 0.8, "fuse_score": True,
 }
 DETECT_DEFAULTS = {"imgsz": 640, "conf": 0.05, "iou": 0.7, "agnostic_nms": False,
-                   "max_det": 300, "precision": 32}
+                   "max_det": 300, "precision": 32, "roi": None}
 TOP_LEVEL_KEYS = {"description", "class_map", "detect", "tracker", "cut_threshold",
                   "thresholds", "player", "ball"}
 COLOURS = {"player": (255, 160, 0), "ball": (0, 0, 255), "interpolated": (0, 255, 255)}
@@ -69,6 +69,13 @@ def check_config(config):
     full.setdefault("cut_threshold", None)
     if full["detect"]["precision"] not in (16, 32):
         raise pp.ConfigError("detect.precision must be 16 or 32")
+    roi = full["detect"]["roi"]
+    if roi is not None and not (
+            isinstance(roi, list) and len(roi) == 4
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in roi)
+            and roi[0] >= 0 and roi[1] >= 0 and roi[2] > 0 and roi[3] > 0):
+        raise pp.ConfigError("detect.roi must be null or [x, y, width, height] in whole "
+                             "pixels of the source video")
     if full["tracker"]["tracker_type"] != "bytetrack":
         raise pp.ConfigError("only the bytetrack tracker is supported")
     lowest = min(full["thresholds"].values())
@@ -123,8 +130,17 @@ def loaded_precision(model):
     return "fp16" if flag else "fp32"
 
 
-def detect_video(video, weights, config, device=None, max_frames=None, timings=None):
+def detect_video(video, weights, config, device=None, max_frames=None, timings=None,
+                 start_frame=0):
     """Decode, detect and track players. Returns (meta, raw frames, cut frame numbers).
+
+    `start_frame` skips that many frames first. They are decoded and thrown away, not
+    jumped over: a seek in a compressed video may land on another frame, and the frame
+    numbers must be those of the labels. Frame numbers in the output are always those
+    of the source video.
+
+    With `detect.roi` only that rectangle of each frame is given to the detector. Boxes
+    are written in pixels of the whole frame all the same.
 
     If `timings` is a list, one dict of stage times in milliseconds is appended to it
     per frame (see benchmark.py, which is the only user).
@@ -152,6 +168,10 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
         raise SystemExit("the video reports no frame rate")
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    roi = det["roi"]
+    if roi is not None and (roi[0] + roi[2] > width or roi[1] + roi[3] > height):
+        raise SystemExit("detect.roi %s does not fit in the %dx%d video" % (roi, width, height))
+    off_x, off_y = (roi[0], roi[1]) if roi is not None else (0, 0)
 
     model = YOLO(weights)
     names = model.names
@@ -172,11 +192,14 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
     frames, cuts, thumb_before = [], [], None
     started = time.perf_counter()
     index = 0
-    while max_frames is None or index < max_frames:
+    while max_frames is None or len(frames) < max_frames:
         t_start = time.perf_counter()
         ok, image = cap.read()
         if not ok:
             break
+        if index < start_frame:
+            index += 1
+            continue
         t_decoded = time.perf_counter()
         if config["cut_threshold"] is not None:
             thumb = cv2.cvtColor(cv2.resize(image, (64, 36), interpolation=cv2.INTER_AREA),
@@ -188,6 +211,8 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
             thumb_before = thumb
 
         t_detect = time.perf_counter()
+        if roi is not None:
+            image = image[roi[1]:roi[1] + roi[3], roi[0]:roi[0] + roi[2]]
         result = model.predict(
             image, imgsz=det["imgsz"], conf=det["conf"], iou=det["iou"],
             agnostic_nms=det["agnostic_nms"], max_det=det["max_det"],
@@ -196,7 +221,8 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
         boxes = result.boxes.cpu().numpy()
         t_detected = time.perf_counter()
         objects = pp.map_classes(
-            ((c, s, *b) for c, s, b in zip(boxes.cls, boxes.conf, boxes.xyxy)), class_map)
+            ((c, s, b[0] + off_x, b[1] + off_y, b[2] + off_x, b[3] + off_y)
+             for c, s, b in zip(boxes.cls, boxes.conf, boxes.xyxy)), class_map)
 
         # Players go through the tracker. The ball does not: trackers match on box
         # overlap, which is often zero between frames for a small fast ball.
@@ -235,7 +261,10 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
 
     meta = {
         "video": os.path.basename(video), "width": width, "height": height,
-        "fps": fps, "frames": len(frames), "weights": os.path.basename(str(weights)),
+        "fps": fps, "frames": len(frames), "start_frame": start_frame, "roi": roi,
+        # Width that the detector saw. The ball filter measures speed in these widths.
+        "analysed_width": roi[2] if roi is not None else width,
+        "weights": os.path.basename(str(weights)),
         "model_classes_used": {str(i): names[i] for i in sorted(class_map)},
         # `precision` is read back from the loaded model; `precision_asked` is the request
         # after the CPU fallback. They differ if the backend refused FP16.
@@ -258,6 +287,8 @@ def draw_video(video, frames, out_path):
     writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
     if not writer.isOpened():
         raise SystemExit("cannot write the annotated video")
+    for _ in range(frames[0]["frame"] if frames else 0):   # frames before --start-frame
+        cap.read()
     for fr in frames:
         ok, image = cap.read()
         if not ok:
@@ -290,6 +321,8 @@ def main(argv=None):
                     help="reuse raw.jsonl and run.json of an earlier run; no detection")
     ap.add_argument("--device", default=None, help="for example 0 or cpu (default: GPU if any)")
     ap.add_argument("--max-frames", type=int, default=None, help="stop after N frames")
+    ap.add_argument("--start-frame", type=int, default=0,
+                    help="skip this many frames first; frame numbers stay those of the video")
     ap.add_argument("--draw", action="store_true", help="also write OUT/annotated.mp4")
     args = ap.parse_args(argv)
 
@@ -321,14 +354,15 @@ def main(argv=None):
         if device is not None and device != "cpu":
             device = int(device)
         meta, raw, cuts = detect_video(args.video, args.weights, config, device,
-                                       args.max_frames)
+                                       args.max_frames, start_frame=args.start_frame)
         meta["class_map"] = config["class_map"]
         meta["detect_config"] = config["detect"]
         meta["tracker_config"] = config["tracker"]
 
     os.makedirs(args.out, exist_ok=True)
     write_jsonl(os.path.join(args.out, "raw.jsonl"), raw)
-    filtered = pp.postprocess(raw, config, meta["width"], meta["fps"], cuts)
+    filtered = pp.postprocess(raw, config, meta.get("analysed_width", meta["width"]),
+                              meta["fps"], cuts)
     write_jsonl(os.path.join(args.out, "detections.jsonl"), filtered)
 
     run = {

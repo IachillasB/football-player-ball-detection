@@ -19,6 +19,9 @@ will be written here until they come from a logged run in this repository.
 | `infer.py` | Video inference: detector, player tracker, raw and filtered detections as JSON lines |
 | `postprocess.py` | Class thresholds, player track length, ball track filter and gap interpolation (standard library only) |
 | `configs/infer_*.json` | Inference settings: class mapping, thresholds, filter settings |
+| `evaluate.py`, `metrics.py` | Evaluation: thresholds chosen on validation, the test set used once, counts for each filter step on the labelled clip (no results yet) |
+| `configs/eval.json`, `configs/clip_117093.json` | Evaluation settings (models are placeholders until training is accepted) and the settings for the labelled clip |
+| `tools/label_clip.html`, `docs/labelling.md` | Browser tool and method for labelling the ball and referees by hand |
 | `requirements-lock.txt` | Pinned environment (Python 3.12, PyTorch with CUDA, Ultralytics) |
 | `benchmark.py` | Speed benchmark: model-only and end-to-end frames per second, with device, image size and precision |
 | `Dockerfile`, `requirements-docker.txt` | Image that runs `infer.py` or `benchmark.py` on a mounted video with mounted weights; every package pinned |
@@ -83,6 +86,34 @@ only the filtering with other settings, on identical detections and without a GP
 So far the pipeline has been run only on synthetic clips with pretrained weights on a
 CPU, to check that the code works. It has not been run on match footage or with the
 fine-tuned model, and there is no accuracy or speed figure yet.
+
+## Evaluation
+
+No evaluation has been run yet; this section describes the method only.
+
+```
+python evaluate.py val  --config configs/eval.json     # validation: thresholds, AP
+python evaluate.py test --config configs/eval.json     # test set: once
+python evaluate.py clip --raw RUN --config configs/clip_117093.json --labels LABELS --players PLAYERS --out docs/clip-run
+```
+
+- `val` predicts the validation images once and chooses one confidence threshold per
+  class (best F1). It writes them to `configs/eval_thresholds.json` with the hash of the
+  weights and the detection settings.
+- `test` starts only if no earlier test run exists, nothing tracked is uncommitted, and
+  the weights and settings are those the thresholds were chosen with. It records itself
+  before it opens a test image, so a crashed run still counts. A second run needs a
+  written reason and keeps the first.
+- AP50 and AP50-95 come from Ultralytics validation. Precision and recall are counted
+  at the validation thresholds, not at the confidence that is best on the test set,
+  which is what Ultralytics prints.
+- `conf`, `iou`, `max_det` and `imgsz` are set explicitly everywhere, because the
+  Ultralytics defaults differ between validation and prediction. Which head the model
+  uses (ordinary with NMS, or NMS-free) is recorded with every result.
+- `clip` adds one filter step at a time to the same raw detections of the hand-labelled
+  frames and counts ball true positives, false positives and missed balls for each
+  (`docs/labelling.md`). `infer.py --start-frame` and `detect.roi` let the detector run
+  on a stretch and a region of a video; boxes stay in pixels of the whole frame.
 
 ## Speed benchmark
 

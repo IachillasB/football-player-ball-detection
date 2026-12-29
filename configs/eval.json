@@ -1,0 +1,25 @@
+{
+  "description": "Settings of the still-image evaluation (evaluate.py val and test). TEMPLATE until training is accepted: the models listed are placeholders and must be replaced by the real run folders before `evaluate.py val`. The weights hash is not written here; `val` records it in configs/eval_thresholds.json and `test` refuses weights with another hash. conf, iou, max_det and imgsz are set explicitly everywhere, because the Ultralytics defaults differ between validation (conf 0.001, iou 0.7, max_det 300) and prediction (conf 0.25, iou 0.5, max_det 1000).",
+  "data": "configs/h250.yaml",
+  "detect": {"imgsz": 640, "iou": 0.7, "max_det": 300, "agnostic_nms": false, "precision": 32},
+  "predict_conf": 0.01,
+  "ap_conf": 0.001,
+  "batch": 16,
+  "thresholds_file": "configs/eval_thresholds.json",
+  "val_out": "docs/val-run",
+  "test_out": "docs/test-run",
+  "models": {
+    "chosen": {
+      "note": "PLACEHOLDER: the run chosen on validation by the rule written down in T2.",
+      "weights": "runs/train/CHOSEN/weights/best.pt",
+      "class_map": {"0": "ball", "1": "player"},
+      "ap_data": "configs/h250.yaml"
+    },
+    "R1_baseline": {
+      "note": "PLACEHOLDER: baseline fine-tune, scored in the same session for reference. Nothing is chosen from it.",
+      "weights": "runs/train/R1/weights/best.pt",
+      "class_map": {"0": "ball", "1": "player"},
+      "ap_data": "configs/h250.yaml"
+    }
+  }
+}
