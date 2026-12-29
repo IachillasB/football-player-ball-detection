@@ -943,6 +943,8 @@ def run_clip(args):
         "raw_frames_before_the_labelled_stretch": sum(1 for n in raw_numbers if n < min(by_frame)),
         "raw_frames_after_the_labelled_stretch": sum(1 for n in raw_numbers if n > max(by_frame)),
         "analysed_region": roi,
+        "detector_image_size": meta["detect_config"].get("imgsz"),
+        "detector_image_size_in_clip_config": read_json(args.config).get("detect", {}).get("imgsz"),
         "ball_frames": ball_frames,
         "what_out_means": OUT_MEANS,
         "labelled_ball_box_side_px": ({"min": sides[0], "median": sides[len(sides) // 2],
@@ -976,12 +978,14 @@ def run_clip(args):
     table = "\n".join(lines)
     side = result["labelled_ball_box_side_px"]
     header = (
-        "Model %s (weights sha256 %s...), thresholds as chosen on validation. %d labelled "
+        "Model %s (weights sha256 %s...), thresholds as chosen on validation. Detector "
+        "image size %s on the analysed region %s. %d labelled "
         "frames: ball visible inside the analysed region in %d, hidden in %d, out in %d "
         "(%d marked out by the labeller, %d labelled visible but outside the region).\n\n"
         "%s\n\nBall matched when the centre of the box is within one labelled box side "
         "of the labelled centre (side set by hand: %s px); players at IoU 0.5.\n"
-        % (model_name, meta["weights_sha256"][:12], len(by_frame), ball_frames["visible"],
+        % (model_name, meta["weights_sha256"][:12], meta["detect_config"].get("imgsz"),
+           roi if roi is not None else "(whole frame)", len(by_frame), ball_frames["visible"],
            ball_frames["hidden"], ball_frames["out"], ball_frames["out"] - moved, moved,
            OUT_MEANS, "median %s, %s to %s" % (side["median"], side["min"], side["max"])
            if side else "no visible ball"))

@@ -551,7 +551,7 @@ def clip_files(tmp_path, monkeypatch, thresholds=None, weights_hash=HASH, raw_co
     run_dir = tmp_path / "raw"
     run_dir.mkdir()
     (run_dir / "raw.jsonl").write_text("\n".join(json.dumps(fr) for fr in raw) + "\n")
-    video = {**meta, "roi": roi, "detect_config": {"conf": raw_conf}}
+    video = {**meta, "roi": roi, "detect_config": {"conf": raw_conf, "imgsz": 4064}}
     if weights_hash:
         video["weights_sha256"] = weights_hash
     (run_dir / "run.json").write_text(json.dumps({"video_and_model": video}))
@@ -587,6 +587,10 @@ def test_clip_command_end_to_end_and_refuses_a_second_run(monkeypatch, tmp_path,
     table = (tmp_path / "clip-run" / "clip_table.md").read_text()
     assert "5 + ball interpolation" in table and "| 11 | 1 | 0 |" in table
     assert "Model final (weights sha256 abababababab...)" in table
+    # the size the detector really ran at comes from the raw run, not from the config
+    assert "Detector image size 4064 on the analysed region (whole frame)" in table
+    assert result["detector_image_size"] == 4064
+    assert result["detector_image_size_in_clip_config"] is None
     with pytest.raises(SystemExit):
         ev.main(argv)                      # the output exists: measured once
     monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", ["configs/infer_clip.json"]))
