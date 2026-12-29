@@ -1,0 +1,13 @@
+# Order of the GPU queue, read by scripts/run_queue.py. One run at a time.
+# est_minutes is a planning figure from the timing in configs/runs/README.md (training
+# plus the final validation); it is shown in the queue table, not used for control.
+runs:
+  - config: configs/runs/r1_baseline.yaml
+    est_minutes: 76
+  - config: configs/runs/r2_960.yaml
+    est_minutes: 157
+    oom_retry_batch: 4      # used only if the run fails with out-of-memory
+  - config: configs/runs/r3_lr.yaml
+    est_minutes: 76
+  - config: configs/runs/r4_aug.yaml
+    est_minutes: 76
