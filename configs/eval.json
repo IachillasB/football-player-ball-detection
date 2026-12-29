@@ -1,25 +1,27 @@
 {
-  "description": "Settings of the still-image evaluation (evaluate.py val and test). TEMPLATE until training is accepted: the models listed are placeholders and must be replaced by the real run folders before `evaluate.py val`. The weights hash is not written here; `val` records it in configs/eval_thresholds.json and `test` refuses weights with another hash. conf, iou, max_det and imgsz are set explicitly everywhere, because the Ultralytics defaults differ between validation (conf 0.001, iou 0.7, max_det 300) and prediction (conf 0.25, iou 0.5, max_det 1000).",
+  "description": "Settings of the still-image evaluation (evaluate.py val and test). Two models are scored in the one test session: the run chosen on validation by the rule fixed before training (R2) and the pretrained model without training (R0), from which nothing is chosen. The weights hashes are not written here: `val` records them in configs/eval_thresholds.json and `test` refuses weights with another hash. Expected: R2 3801a814...4bbe8e41, R0 9b09cc8b...8ad4fef (docs of the training runs). conf, iou, max_det and imgsz are set explicitly everywhere, because the Ultralytics defaults differ between validation (conf 0.001, iou 0.7, max_det 300) and prediction (conf 0.25, iou 0.5, max_det 1000). batch is 8 for both models because R2 ran out of memory twice in validation during training; with rectangular validation batches the batch size can move AP in the last digits, so AP here may differ slightly from results.csv. NOT READY: configs/coco_ids.yaml does not exist yet. The label set with COCO ids that the training work made covers validation only and its yaml lies in the ignored data folder; `test` refuses a data file that is not committed or has no test folder. Without it, remove ap_data and ap_classes from R0_pretrained: R0 then gets precision and recall but no AP.",
   "data": "configs/h250.yaml",
   "detect": {"imgsz": 640, "iou": 0.7, "max_det": 300, "agnostic_nms": false, "precision": 32},
   "predict_conf": 0.01,
   "ap_conf": 0.001,
-  "batch": 16,
+  "batch": 8,
   "thresholds_file": "configs/eval_thresholds.json",
   "val_out": "docs/val-run",
   "test_out": "docs/test-run",
   "models": {
-    "chosen": {
-      "note": "PLACEHOLDER: the run chosen on validation by the rule written down in T2.",
-      "weights": "runs/train/CHOSEN/weights/best.pt",
+    "R2_960": {
+      "note": "The chosen run: fine-tuned at 960 px with batch 8. Evaluated at the image size it was trained at.",
+      "weights": "runs/r2_960/weights/best.pt",
       "class_map": {"0": "ball", "1": "player"},
+      "detect": {"imgsz": 960},
       "ap_data": "configs/h250.yaml"
     },
-    "R1_baseline": {
-      "note": "PLACEHOLDER: baseline fine-tune, scored in the same session for reference. Nothing is chosen from it.",
-      "weights": "runs/train/R1/weights/best.pt",
-      "class_map": {"0": "ball", "1": "player"},
-      "ap_data": "configs/h250.yaml"
+    "R0_pretrained": {
+      "note": "Pretrained yolo26n, no training, at 640 px as in results.csv. COCO class 0 (person) is counted as player and 32 (sports ball) as ball. COCO's person also finds staff and crowd, so low player precision is partly a difference in definition.",
+      "weights": "weights/yolo26n.pt",
+      "class_map": {"0": "player", "32": "ball"},
+      "ap_data": "configs/coco_ids.yaml",
+      "ap_classes": [0, 32]
     }
   }
 }
