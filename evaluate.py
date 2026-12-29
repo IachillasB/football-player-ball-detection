@@ -30,6 +30,8 @@ test  The test set is used ONCE. This command starts only if
       --rerun-reason, goes to the next free folder and leaves the first where it is.
       The counts of a model are on disk before its AP is computed, and a failure in
       the AP step is recorded without losing them.
+      `--check-only` runs all of these checks and stops: it claims nothing and reads
+      no test image or label. Use it to rehearse; see docs/test-procedure.md.
       Nothing is chosen from a test result: all models of the config are scored in the
       same session at thresholds fixed beforehand.
 
@@ -619,9 +621,18 @@ def preflight_models(cfg, thresholds, folders):
             except Exception as e:
                 problems.append("model %r: ap_data does not resolve: %s" % (name, e))
                 continue
+            own_labels = os.path.abspath(resolve(m["ap_data"])) != os.path.abspath(resolve(cfg["data"]))
             if ap_folders["test"] is None or not os.path.isdir(ap_folders["test"]):
                 problems.append("model %r: ap_data has no test folder, so AP on the test "
-                                "set would fail after the run has started" % name)
+                                "set would fail after the run has started. If its test "
+                                "labels have not been made yet, make them first (for the "
+                                "label set with COCO ids: scripts/make_coco_id_labels.py "
+                                "--split test, see docs/test-procedure.md)" % name)
+            elif own_labels and (os.path.normcase(os.path.abspath(ap_folders["test"]))
+                                 == os.path.normcase(os.path.abspath(folders["test"]))):
+                problems.append("model %r: ap_data is another data file but points at the "
+                                "test folder of the data config, so AP would be computed "
+                                "against labels with the wrong class ids" % name)
             elif not os.path.isdir(labels_dir_of(ap_folders["test"])):
                 problems.append("model %r: ap_data has no labels next to its test images" % name)
             elif not same_images(ap_folders["test"], folders["test"]):
@@ -630,7 +641,7 @@ def preflight_models(cfg, thresholds, folders):
     return loaded, problems
 
 
-def run_test(cfg, config_path, device, workdir, rerun_reason=None):
+def run_test(cfg, config_path, device, workdir, rerun_reason=None, check_only=False):
     commit, dirty = git_state()
     if dirty:
         raise EvalError("uncommitted changes in tracked files (%s). Commit first: the test "
@@ -667,6 +678,11 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None):
     if problems:
         raise EvalError("not ready for the test run:\n  - " + "\n  - ".join(problems))
 
+    if check_only:
+        print("check only: everything is in place for the test run at commit %s (%d "
+              "model(s)). Nothing was claimed and no test image or label was read."
+              % (commit[:7], len(loaded)))
+        return None
     record = {"command": "evaluate.py test", "git_commit": commit,
               "config_file": rel(config_path), "thresholds_file": rel(thresholds_path),
               "thresholds": thresholds, "environment": environment(device)}
@@ -1010,6 +1026,9 @@ def main(argv=None):
         if name == "test":
             p.add_argument("--rerun-reason", default=None,
                            help="needed for a second test run; recorded with the result")
+            p.add_argument("--check-only", action="store_true",
+                           help="run every check that comes before the test run, load the "
+                                "models, then stop: nothing is claimed, no test image read")
     p = sub.add_parser("clip")
     p.add_argument("--raw", required=True, help="output folder of an infer.py run on the clip")
     p.add_argument("--config", required=True, help="infer config with the final settings")
@@ -1030,7 +1049,8 @@ def main(argv=None):
             if args.command == "val":
                 run_val(cfg, args.config, device, args.workdir)
             else:
-                run_test(cfg, args.config, device, args.workdir, args.rerun_reason)
+                run_test(cfg, args.config, device, args.workdir, args.rerun_reason,
+                         check_only=args.check_only)
     except EvalError as e:
         raise SystemExit("evaluate.py: %s" % e)
     return 0

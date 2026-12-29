@@ -106,6 +106,8 @@ python evaluate.py clip --raw RUN --config configs/clip_117093.json --labels LAB
   with. Models and data files are loaded and checked first. It then records itself
   before it opens a test image, so a crashed run still counts. A second run needs a
   written reason and keeps the first.
+- `test --check-only` rehearses all of these checks without claiming the test set;
+  `docs/test-procedure.md` is the order of the whole session.
 - AP50 and AP50-95 come from Ultralytics validation. Precision and recall are counted
   at the validation thresholds, not at the confidence that is best on the test set,
   which is what Ultralytics prints.

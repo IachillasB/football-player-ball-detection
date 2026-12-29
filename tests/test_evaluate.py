@@ -358,18 +358,27 @@ def test_the_output_folder_must_be_inside_the_repository(monkeypatch, tmp_path):
     refused_before_any_read(rec, outside, tmp_path, "inside the repository")
 
 
-@pytest.mark.parametrize("case", ["no_ap_test_folder", "other_images", "head", "class_ids",
-                                  "model_does_not_load"])
+@pytest.mark.parametrize("case", ["no_ap_test_folder", "ap_test_folder_not_made_yet",
+                                  "ap_points_at_main_test_folder", "other_images", "head",
+                                  "class_ids", "model_does_not_load"])
 def test_foreseeable_failures_are_caught_before_the_test_set_is_claimed(
         monkeypatch, tmp_path, case):
     """Audit 1, problem 3: an AP data file without a test split spent the test set."""
     rec, cfg = ready(monkeypatch, tmp_path)
     rec.runs_before = []
     text = {"no_ap_test_folder": "ap_data has no test folder",
+            "ap_test_folder_not_made_yet": "make_coco_id_labels.py --split test",
+            "ap_points_at_main_test_folder": "wrong class ids",
             "other_images": "other image names", "head": "head differs",
             "class_ids": "does not have", "model_does_not_load": "does not load"}[case]
     if case == "no_ap_test_folder":
         rec.ap_folders = {"val": rec.folders["val"], "test": None}
+    if case == "ap_test_folder_not_made_yet":
+        # what Ultralytics makes of a yaml entry whose folder does not exist yet
+        rec.ap_folders = {"val": rec.folders["val"],
+                          "test": str(tmp_path / "configs" / "data" / "coco_ids" / "test" / "images")}
+    if case == "ap_points_at_main_test_folder":
+        cfg["models"]["final"]["ap_data"] = "configs/coco_ids.yaml"
     if case == "other_images":
         rec.same = False
     if case == "head":
@@ -715,3 +724,24 @@ def test_git_is_asked_whether_the_output_folder_is_ignored(monkeypatch, tmp_path
     assert ev.git_ignores(str(repo / "docs" / "test-run")) is False
     assert "git ignores" in ev.output_folder_problem(str(repo / "scratch" / "test-run"))
     assert ev.output_folder_problem(str(repo / "docs" / "test-run")) is None
+
+
+def test_check_only_runs_every_check_and_claims_nothing(monkeypatch, tmp_path, capsys):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    assert ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"),
+                       check_only=True) is None
+    assert "Nothing was claimed" in capsys.readouterr().out
+    assert rec.calls == [] and ev.find_test_runs_on_disk(str(tmp_path)) == []
+    # the same refusals as the real run
+    rec.ap_folders = {"val": rec.folders["val"], "test": None}
+    rec.runs_before = []
+    refused_before_any_read(rec, cfg, tmp_path, "ap_data has no test folder", check_only=True)
+    rec.ap_folders = dict(rec.folders)
+    rec.loose = ["eval.json"]
+    refused_before_any_read(rec, cfg, tmp_path, "not committed", check_only=True)
+    rec.loose = []
+    # and after a real run it reports that the test set is used
+    ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"), check_only=True)
+    assert "already been used" in str(e.value)
