@@ -86,3 +86,12 @@ def test_export_writes_cleaned_files(tmp_path):
     assert (out / "args.yaml").read_text(encoding="utf-8") == "data: ./configs/h250.yaml\n"
     final = json.loads((out / "final_validation.json").read_text(encoding="utf-8"))
     assert final["batch_used"] == 16 and final["optimizer_line"].startswith("AdamW")
+
+
+def test_validation_settings_refuse_the_nms_free_head():
+    ok, err = ev.validation_settings("nms: null\nconf: null\niou: null\nmax_det: null\n", "")
+    assert err is None and ok["nms_iou"] == 0.7 and ok["conf"] == 0.001
+    bad, err = ev.validation_settings("nms: false\n", "")
+    assert bad is None and "nms" in err
+    bad, err = ev.validation_settings("nms: null\niou: 0.5\n", "")
+    assert bad is None and "iou" in err

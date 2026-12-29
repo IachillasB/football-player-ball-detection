@@ -94,6 +94,38 @@ def rows_of(results_csv, run_id):
         return r.fieldnames or [], [row for row in r if row.get("run_id") == run_id]
 
 
+def validation_settings(args_yaml, log_text):
+    """Which detection head and which NMS settings the validation numbers come from.
+
+    Ultralytics 8.4.265 uses the NMS-free (one-to-one) head only when nms=False is
+    passed (engine/validator.py: `model.end2end = self.args.nms is False` in training,
+    `AutoBackend(..., end2end=self.args.nms is False)` standalone). scripts/train_run.py
+    and scripts/eval_r0.py pass no nms, conf, iou or max_det, so validation uses the
+    ordinary head with external NMS at the validation defaults. This function refuses
+    a run whose args.yaml says otherwise.
+    """
+    found = {}
+    for key in ("nms", "conf", "iou", "max_det", "agnostic_nms"):
+        m = re.search(r"(?m)^%s:[ \t]*(.*)$" % key, args_yaml)
+        if m:
+            found[key] = m.group(1).split("#")[0].strip()
+    for key in ("nms", "conf", "iou", "max_det"):
+        if key in found and found[key].lower() not in ("", "null", "none", "~"):
+            return None, "args.yaml has %s: %s, expected it unset" % (key, found[key])
+    raised = re.findall(r"(?m)^.*Setting max_det=\d+.*$", log_text)
+    return {
+        "head": "ordinary (one-to-many) head with external NMS; the NMS-free head was not used",
+        "nms_argument": "unset (None)",
+        "args_yaml_values": found or "no args.yaml (not a training run); the script passes none",
+        "conf": 0.001,
+        "nms_iou": 0.7,
+        "max_det": 300,
+        "max_det_raised_in_log": raised,
+        "basis": "validation defaults of Ultralytics 8.4.265 (engine/validator.py, "
+                 "models/yolo/detect/val.py); not read back from the validator object",
+    }, None
+
+
 def build(run_id, run_dir, log_path, results_csv):
     """{file name: text} for one run, before cleaning."""
     files = {}
@@ -131,9 +163,14 @@ def build(run_id, run_dir, log_path, results_csv):
                 "resume_times", "train_seconds", "peak_vram_mb", "started", "updated"):
         if key in state:
             final[key] = state[key]
+    log_text = log_without_progress(read(log_path)) if log_path and Path(log_path).exists() else ""
+    settings, err = validation_settings(files.get("args.yaml", ""), log_text)
+    if err:
+        return None, "%s: %s" % (run_id, err)
+    final["validation_settings"] = settings
     files["final_validation.json"] = json.dumps(final, indent=1) + "\n"
-    if log_path and Path(log_path).exists():
-        files["train_log.txt"] = log_without_progress(read(log_path))
+    if log_text:
+        files["train_log.txt"] = log_text
     return files, None
 
 
