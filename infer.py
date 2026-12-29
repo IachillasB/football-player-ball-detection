@@ -110,6 +110,19 @@ def is_cut(previous, current, threshold):
     return bool(diff >= threshold)
 
 
+def loaded_precision(model):
+    """Precision the loaded model really runs at: "fp16", "fp32" or "unknown".
+
+    Read from the Ultralytics backend after the first prediction, not from the request,
+    so that a silent fall-back to FP32 cannot be reported as FP16.
+    """
+    backend = getattr(getattr(model, "predictor", None), "model", None)
+    flag = getattr(backend, "fp16", None)
+    if flag is None:
+        return "unknown"
+    return "fp16" if flag else "fp32"
+
+
 def detect_video(video, weights, config, device=None, max_frames=None, timings=None):
     """Decode, detect and track players. Returns (meta, raw frames, cut frame numbers).
 
@@ -149,7 +162,8 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
     for i, name in sorted(class_map.items()):
         print("model class %d %r -> %s" % (i, names[i], name))
     device_name = torch.cuda.get_device_name(0) if on_gpu else (platform.processor() or "cpu")
-    print("device: %s, precision: fp%d, imgsz: %d" % (device_name, precision, det["imgsz"]))
+    print("device: %s, precision asked: fp%d, imgsz: %d"
+          % (device_name, precision, det["imgsz"]))
 
     tracker_args = IterableSimpleNamespace(**config["tracker"])
     tracker = BYTETracker(tracker_args)   # track_buffer counts frames
@@ -214,12 +228,18 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
     elapsed = time.perf_counter() - started
     if not frames:
         raise SystemExit("no frame could be decoded")
+    used = loaded_precision(model)
+    if used != "fp%d" % precision:
+        print("WARNING: precision fp%d was asked, the loaded model runs at %s"
+              % (precision, used))
 
     meta = {
         "video": os.path.basename(video), "width": width, "height": height,
         "fps": fps, "frames": len(frames), "weights": os.path.basename(str(weights)),
         "model_classes_used": {str(i): names[i] for i in sorted(class_map)},
-        "device": device_name, "precision": "fp%d" % precision,
+        # `precision` is read back from the loaded model; `precision_asked` is the request
+        # after the CPU fallback. They differ if the backend refused FP16.
+        "device": device_name, "precision": used, "precision_asked": "fp%d" % precision,
         "torch": torch.__version__, "ultralytics": ultralytics.__version__,
         "python": platform.python_version(), "cuts": cuts,
         # Not a benchmark: includes decoding, detection and tracking, no warm-up.

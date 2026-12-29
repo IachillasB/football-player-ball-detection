@@ -25,7 +25,8 @@ output by `ball.max_gap_s` and by the frames needed to confirm a track.
 Every figure belongs to one device, one image size (`imgsz`), one precision (fp16 or
 fp32), batch size 1 and one source resolution; all of them are in the output. `--imgsz`
 and `--precision` replace the values of the configuration for this measurement. FP16
-needs a GPU: on a CPU the run falls back to fp32 and the output says so.
+needs a GPU: on a CPU the run falls back to fp32. `precision` in the output is read back
+from the loaded model, `precision_asked` is the request, and a difference is a warning.
 
 The run is repeated `--repeats` times (the model is loaded again each time) and the
 median of the repeats is the headline; every repeat is in the output. Fewer than 100
@@ -36,6 +37,7 @@ Imports nothing beyond the standard library until a run starts, so `summarise` a
 `combine` are tested in CI without torch.
 """
 import argparse
+import gc
 import json
 import os
 import platform
@@ -121,6 +123,10 @@ def run(args):
     repeats, meta = [], None
     for number in range(args.repeats):
         if on_gpu:
+            # The model of the previous repeat is gone by now (detect_video returned);
+            # hand its memory back so that this repeat's peak counts this repeat only.
+            gc.collect()
+            torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
         timings = []
         meta, raw, cuts = infer.detect_video(args.video, args.weights, config, device,
@@ -134,41 +140,62 @@ def run(args):
         except TooFewFrames as e:
             raise SystemExit("%s. Use a longer clip, or --smoke for a check of the "
                              "script that is not a result." % e)
+        # allocated: what tensors used; reserved: what PyTorch took from the card.
         one["peak_gpu_memory_mb"] = (round(torch.cuda.max_memory_reserved() / 2 ** 20)
                                      if on_gpu else None)
+        one["peak_gpu_memory_allocated_mb"] = (
+            round(torch.cuda.max_memory_allocated() / 2 ** 20) if on_gpu else None)
+        one["precision"] = meta["precision"]
         repeats.append(one)
         print("repeat %d: end to end %.1f fps, model only %.1f fps"
               % (number + 1, one["end_to_end_fps"], one["model_only_fps"]))
 
+    return build_result(meta, config, repeats, on_gpu, os.path.basename(args.config),
+                        args.warmup, args.frames, args.smoke)
+
+
+def build_result(meta, config, repeats, on_gpu, config_file, warmup, frames_asked, smoke):
+    """The output document. `meta` is the first value infer.detect_video returns."""
+    asked = "fp%d" % config["detect"]["precision"]
     result = {
         "what": "speed benchmark of infer.py; see the docstring of benchmark.py",
-        "is_a_result": not args.smoke,
-        "device": meta["device"],
+        "is_a_result": not smoke,
+        # On a CPU only "cpu" is recorded, not the processor model of the machine.
+        "device": meta["device"] if on_gpu else "cpu",
         "gpu": on_gpu,
         "imgsz": config["detect"]["imgsz"],
-        "precision": meta["precision"],
-        "precision_asked": "fp%d" % config["detect"]["precision"],
+        "precision": meta["precision"],          # read back from the loaded model
+        "precision_asked": asked,
         "batch": 1,
         "source": {"video": meta["video"], "width": meta["width"],
                    "height": meta["height"], "fps": meta["fps"]},
         "weights": meta["weights"],
-        "config_file": os.path.basename(args.config),
-        "warmup_frames": args.warmup,
-        "timed_frames_asked": args.frames,
+        "config_file": config_file,
+        # Every setting of the run, so that the file explains itself if the config
+        # file changes later.
+        "config": {k: config[k] for k in ("class_map", "detect", "tracker",
+                                          "cut_threshold", "thresholds", "player", "ball")},
+        "warmup_frames": warmup,
+        "timed_frames_asked": frames_asked,
         "repeats": len(repeats),
         "median_of_repeats": combine(repeats),
         "each_repeat": repeats,
         "end_to_end_includes": INCLUDED,
         "end_to_end_excludes": EXCLUDED,
         "filtering": "offline (whole clip read before output): throughput, not latency",
-        "ball_filter": {k: config["ball"][k] for k in ("min_hits", "max_gap_s")},
         "in_container": os.path.exists("/.dockerenv"),
         "system": platform.system(),
         "python": meta["python"], "torch": meta["torch"],
         "ultralytics": meta["ultralytics"],
     }
-    if args.smoke:
-        result["warning"] = "smoke run: checks that the script works, not a speed figure"
+    warnings = []
+    if smoke:
+        warnings.append("smoke run: checks that the script works, not a speed figure")
+    if meta["precision"] != asked:
+        warnings.append("precision %s was asked, the model ran at %s"
+                        % (asked, meta["precision"]))
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 

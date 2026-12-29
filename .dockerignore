@@ -1,36 +1,12 @@
-# Nothing licensed or large goes into an image layer: weights and video are mounted at
-# run time. The Dockerfile copies named files only; this list is the second guard.
-.git
-.github
-.venv
-venv
-.ultralytics
-data
-runs
-out
-results
-docs
-tests
-data_manifest
-**/__pycache__
-**/*.pyc
-.pytest_cache
-*.pt
-*.pth
-*.onnx
-*.engine
-*.torchscript
-*.safetensors
-*.mp4
-*.avi
-*.mkv
-*.mov
-*.webm
-*.jpg
-*.jpeg
-*.png
-*.zip
-*.tar
-*.tar.gz
-.env
-.env.*
+# Allow list: nothing enters the build context except the files named below, which are
+# the files the Dockerfile copies. The first line excludes everything, in every folder,
+# so weights, video, images, data, key files and .git stay out wherever they lie.
+# tests/test_docker_files.py keeps this list and the Dockerfile in step.
+*
+!requirements-docker.txt
+!infer.py
+!postprocess.py
+!benchmark.py
+!configs/infer_finetuned.json
+!configs/infer_pretrained_coco.json
+!scripts/make_synthetic_clip.py

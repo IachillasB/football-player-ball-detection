@@ -1,12 +1,17 @@
 """Checks on the Docker files that need no Docker: nothing licensed can get into the
 image, every package is pinned, and the container does not run as root."""
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-IGNORED = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
+IGNORED = [line.strip() for line in
+           (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+           if line.strip() and not line.lstrip().startswith("#")]
 REQUIREMENTS = [line.strip() for line in
                 (ROOT / "requirements-docker.txt").read_text(encoding="utf-8").splitlines()
                 if line.strip() and not line.lstrip().startswith("#")]
@@ -32,10 +37,58 @@ def test_only_named_tracked_files_are_copied():
         assert Path(path).suffix in (".py", ".json", ".txt"), path
 
 
-def test_weights_video_and_data_are_ignored():
-    for pattern in ("*.pt", "*.onnx", "*.engine", "*.mp4", "*.jpg", "*.png", "data",
-                    "runs", ".git", ".env", ".venv"):
-        assert pattern in IGNORED, pattern
+def test_ignore_file_is_an_allow_list_of_exactly_the_copied_files():
+    # "*" first excludes every path in every folder; only "!path" lines may follow, and
+    # they must be the files the Dockerfile copies. A pattern list ("*.pt", "*.mp4")
+    # would match in the top folder only and let weights/best.pt into the context.
+    assert IGNORED[0] == "*"
+    allowed = [line[1:] for line in IGNORED[1:]]
+    assert all(line.startswith("!") for line in IGNORED[1:])
+    assert all(not set("*?[") & set(path) for path in allowed)
+    assert sorted(allowed) == sorted(copied_paths())
+
+
+def context_paths(tmp_path):
+    """Files that really reach the Docker build context of a copy of the tracked files
+    plus planted weights, video, images and key files. Needs a running Docker."""
+    work = tmp_path / "checkout"
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True,
+                             text=True, check=True).stdout.split()
+    for name in tracked:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, work / name)
+    for name in PLANTED:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_bytes(b"x")
+    probe = tmp_path / "probe.Dockerfile"
+    probe.write_text("FROM scratch\nCOPY . /ctx\n", encoding="utf-8")
+    out = tmp_path / "exported"
+    subprocess.run(["docker", "buildx", "build", "-q", "-f", str(probe), "-o", str(out),
+                    str(work)], check=True, capture_output=True, timeout=300)
+    return sorted(p.relative_to(out / "ctx").as_posix()
+                  for p in (out / "ctx").rglob("*") if p.is_file())
+
+
+PLANTED = ["top.pt", "top.mp4", "weights/best.pt", "video/clip.mp4", "frames/a.jpg",
+           "out/run/annotated.mp4", "data/raw/x/y.png", "runs/r1/weights/last.pt",
+           "cert.pem", "id_rsa", "keys/server.key", ".env", "configs/.env.local",
+           "configs/extra.onnx", "scripts/model.engine", ".git/config"]
+
+
+def docker_runs():
+    if not shutil.which("docker"):
+        return False
+    try:
+        return subprocess.run(["docker", "info"], capture_output=True,
+                              timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@pytest.mark.skipif(not docker_runs(), reason="needs a running Docker daemon")
+def test_build_context_holds_only_the_copied_files(tmp_path):
+    # Behaviour, not strings: what Docker itself sends to a build.
+    assert context_paths(tmp_path) == sorted(copied_paths())
 
 
 def test_container_does_not_run_as_root_and_downloads_no_code_at_build():

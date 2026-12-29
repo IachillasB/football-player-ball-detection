@@ -59,6 +59,11 @@ result is written to `detections.jsonl`, one JSON line per frame. `--from-raw` r
 only the filtering with other settings, on identical detections and without a GPU.
 `--draw` also writes an annotated video.
 
+- The non-maximum suppression settings (`detect.iou`, `detect.agnostic_nms`,
+  `detect.max_det`) still apply to YOLO26 models. YOLO26 has a head that needs no
+  non-maximum suppression, but Ultralytics 8.4.265 uses it only when asked (`nms=False`),
+  which `infer.py` does not do. Checked with the pretrained `yolo26n.pt`: changing
+  `detect.iou` changed the number of boxes.
 - The class mapping is part of the configuration. `infer_finetuned.json` is for the
   model trained here (0 ball, 1 player). `infer_pretrained_coco.json` maps the COCO
   classes person and sports ball, for trying the pipeline with pretrained weights.
@@ -82,8 +87,7 @@ fine-tuned model, and there is no accuracy or speed figure yet.
 ## Speed benchmark
 
 ```
-python benchmark.py clip.mp4 --weights best.pt --config configs/infer_finetuned.json \
-    --imgsz 640 --precision 16 --out results/benchmark/640_fp16.json
+python benchmark.py clip.mp4 --weights best.pt --config configs/infer_finetuned.json --imgsz 640 --precision 16 --out results/benchmark/640_fp16.json
 ```
 
 `benchmark.py` runs the same code as `infer.py` and times every stage of every frame.
@@ -96,7 +100,9 @@ It reports two figures that must not be mixed up:
   encoding an annotated video.
 
 Each output file names the device, image size, precision (FP16 or FP32), batch size
-(always 1) and source resolution. A run is 500 timed frames after 20 warm-up frames,
+(always 1) and source resolution, and holds every setting of the run. The precision is
+read back from the loaded model, so a request for FP16 that the model did not follow
+shows up as a warning and not as an FP16 figure. A run is 500 timed frames after 20 warm-up frames,
 repeated 3 times; the median of the repeats is the headline and every repeat is kept.
 Because the filters are offline, the end-to-end figure is a throughput and not a
 latency.
@@ -109,15 +115,15 @@ from committed output files once they have been measured on that card.
 
 ```
 docker build -t football-detect .
-docker run --rm --gpus all --network none \
-    -v "$PWD/weights:/weights:ro" -v "$PWD/video:/data:ro" -v "$PWD/out:/out" \
-    football-detect infer.py /data/clip.mp4 --weights /weights/best.pt \
-    --config configs/infer_finetuned.json --out /out/clip
+docker run --rm --gpus all --network none -v "${PWD}/weights:/weights:ro" -v "${PWD}/video:/data:ro" -v "${PWD}/out:/out" football-detect infer.py /data/clip.mp4 --weights /weights/best.pt --config configs/infer_finetuned.json --out /out/clip
 ```
+
+Each command is one line, and `${PWD}` is understood by PowerShell and by Linux shells.
 
 The image holds the code and its pinned packages only. Weights and video are mounted
 when the container starts, so no trained model and no footage is ever in an image
-layer. `--network none` shows that nothing is downloaded at run time. Replace
+layer. `.dockerignore` is an allow list of the seven files the image needs, so nothing
+else in the folder is even sent to Docker for a build, whatever subfolder it is in. `--network none` shows that nothing is downloaded at run time. Replace
 `infer.py ...` by `benchmark.py ...` to run the benchmark in the container.
 
 - The image is about 10 GB on disk, most of it PyTorch with its CUDA libraries.
@@ -125,7 +131,7 @@ layer. `--network none` shows that nothing is downloaded at run time. Replace
   Windows: Docker Desktop with WSL 2). Without it the run uses the CPU; the first lines
   of the output name the device.
 - The container runs as an ordinary user (id 1000). On Linux the mounted output folder
-  must be writable for that user, or add `--user "$(id -u):$(id -g)"`.
+  must be writable for that user, or give the container your own user id with `--user`.
 - The image has been built and run on a CPU only. It has not yet been run with a GPU.
 
 ## Checks
