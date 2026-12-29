@@ -1,0 +1,44 @@
+{
+ "run_id": "r1_seed1",
+ "split": "val",
+ "weights": "runs/r1_seed1/weights/best.pt",
+ "imgsz": 640,
+ "per_class": {
+  "ball": {
+   "ap50": 0.453897724503483,
+   "ap50_95": 0.20205477040187128
+  },
+  "player": {
+   "ap50": 0.9686727588885172,
+   "ap50_95": 0.7182226101202931
+  }
+ },
+ "written": "2026-12-29 15:08:53",
+ "source": "val_best.json written by scripts/train_run.py",
+ "optimizer_line": "AdamW(lr=0.001, momentum=0.937) with parameter groups 114 weight(decay=0.0), 126 weight(decay=0.0005), 126 bias(decay=0.0)",
+ "batch_used": 16,
+ "epoch": 26,
+ "epochs": 26,
+ "best_epoch": 26,
+ "resumed": 0,
+ "train_seconds": 3832.203236103058,
+ "peak_vram_mb": 2654,
+ "started": "2026-12-29 14:04:31",
+ "updated": "2026-12-29 15:08:13",
+ "validation_settings": {
+  "head": "ordinary (one-to-many) head with external NMS; the NMS-free head was not used",
+  "nms_argument": "unset (None)",
+  "args_yaml_values": {
+   "nms": "null",
+   "conf": "null",
+   "iou": "null",
+   "max_det": "null",
+   "agnostic_nms": "false"
+  },
+  "conf": 0.001,
+  "nms_iou": 0.7,
+  "max_det": 300,
+  "max_det_raised_in_log": [],
+  "basis": "validation defaults of Ultralytics 8.4.265 (engine/validator.py, models/yolo/detect/val.py); not read back from the validator object"
+ }
+}
