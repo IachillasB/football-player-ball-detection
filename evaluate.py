@@ -14,7 +14,8 @@ val   For every model in the config: predict the VALIDATION images once at a low
 test  The test set is used ONCE. This command starts only if
         - no earlier test run is on record: no STARTED.json of a test run anywhere in
           the repository folder or in the git history, whatever output folder the
-          config names,
+          config names; the output folder must be one that this search reads and
+          that git does not ignore (so not under runs/ or data/),
         - the working tree has no uncommitted change to a tracked file, and the config
           file, the thresholds file and every data file they name are committed, so
           that the commit recorded with the result holds the code, thresholds and
@@ -531,6 +532,36 @@ def find_test_runs_in_history():
                    if line.strip()})
 
 
+def git_ignores(path):
+    """True if git would ignore a file in this folder (so it could never be committed)."""
+    probe = os.path.join(os.path.relpath(os.path.abspath(path), ROOT), "STARTED.json")
+    out = subprocess.run(["git", "check-ignore", "-q", "--", probe], cwd=ROOT,
+                         capture_output=True, text=True)
+    if out.returncode not in (0, 1):
+        raise EvalError("git check-ignore failed: %s" % out.stderr.strip())
+    return out.returncode == 0
+
+
+def output_folder_problem(folder):
+    """Why a test run must not write to `folder`, or None.
+
+    The folder must be one that the search for earlier runs reads and that git can
+    commit. Otherwise a run there would leave no trace for the next run to find, and
+    its numbers could not be committed.
+    """
+    relative = os.path.relpath(os.path.abspath(folder), ROOT)
+    if relative.startswith("..") or relative == ".":
+        return "test_out must be a folder inside the repository"
+    skipped = [part for part in relative.replace("\\", "/").split("/") if part in SKIP_DIRS]
+    if skipped:
+        return ("test_out lies under %r, which the search for earlier test runs does not "
+                "read; use a folder under docs/" % skipped[0])
+    if git_ignores(folder):
+        return ("test_out lies in a folder that git ignores, so the result could not be "
+                "committed and a later run could not find it; use a folder under docs/")
+    return None
+
+
 def earlier_test_runs():
     return sorted(set(find_test_runs_on_disk()) | set(find_test_runs_in_history()))
 
@@ -608,7 +639,8 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None):
     thresholds_path = resolve(cfg["thresholds_file"])
     if not os.path.exists(thresholds_path):
         raise EvalError("no thresholds file: run `evaluate.py val` and commit it first")
-    inputs = [config_path, cfg["thresholds_file"], cfg["data"]] \
+    # The config was read relative to the working directory, so check that very file.
+    inputs = [os.path.abspath(config_path), cfg["thresholds_file"], cfg["data"]] \
         + [m["ap_data"] for m in cfg["models"].values() if m.get("ap_data")]
     loose = not_committed(sorted(set(inputs)))
     if loose:
@@ -616,8 +648,9 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None):
                         "and the data files of the test run must be in the commit that "
                         "the result records." % ", ".join(rel(p) for p in loose))
     out_base = os.path.abspath(resolve(cfg["test_out"]))
-    if os.path.relpath(out_base, ROOT).startswith(".."):
-        raise EvalError("test_out must be a folder inside the repository")
+    problem = output_folder_problem(out_base)
+    if problem:
+        raise EvalError(problem)
     thresholds = read_json(thresholds_path)
     problems = check_ready_for_test(cfg, thresholds)
     folders, names = split_folders(cfg["data"])
@@ -868,7 +901,7 @@ def run_clip(args):
     if dirty:
         raise EvalError("uncommitted changes in tracked files (%s). Commit the filter "
                         "settings before the clip is measured." % ", ".join(dirty[:5]))
-    loose = not_committed([args.config, args.thresholds])
+    loose = not_committed([os.path.abspath(args.config), args.thresholds])
     if loose:
         raise EvalError("not committed in this repository: %s" % ", ".join(rel(p) for p in loose))
     try:

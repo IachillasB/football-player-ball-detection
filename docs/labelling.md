@@ -47,7 +47,10 @@ below it is marked "out".
    view follows the ball. `H` if the ball is hidden behind a player, `O` if it is out of
    the picture. Set the box size once with the minus and plus buttons in the toolbar
    (or the `-` and `+` keys) so that the red square just holds the ball. The size
-   matters: it is the tolerance of the headline ball rule. The whole region is shown
+   matters: it is the tolerance of the headline ball rule. The red square shows only
+   on a frame that has a ball label, so: click the ball on the first frame, press the
+   left arrow to come back to it, press minus or plus until the square just holds the
+   ball, then go on. The whole region is shown
    first; zoom in on the ball with the wheel, move with the right mouse button.
    - Visible means you can see at least part of the ball in THIS frame. Do not click
      where the ball must be because of the frames around it: that is "hidden".

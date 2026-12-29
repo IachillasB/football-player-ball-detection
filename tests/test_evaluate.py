@@ -170,6 +170,9 @@ class Recorder:
         monkeypatch.setattr(ev, "not_committed", lambda paths: [
             p for p in paths if os.path.basename(p) in self.loose])
         monkeypatch.setattr(ev, "find_test_runs_in_history", lambda: list(self.history))
+        self.ignored = ()
+        monkeypatch.setattr(ev, "git_ignores", lambda path: any(
+            part in self.ignored for part in Path(path).parts))
         monkeypatch.setattr(ev, "split_folders", lambda data: (
             dict(self.folders), {0: "ball", 1: "player"}))
         monkeypatch.setattr(ev, "split_folders_any", lambda data: (
@@ -295,7 +298,8 @@ def test_the_config_and_the_data_files_must_be_committed(monkeypatch, tmp_path):
     for loose in ("eval.json", "h250.yaml"):
         rec.loose = [loose]
         refused_before_any_read(rec, cfg, tmp_path, "not committed")
-    assert {"configs/eval.json", "configs/h250.yaml", cfg["thresholds_file"]} <= set(asked)
+    assert {os.path.abspath("configs/eval.json"), "configs/h250.yaml",
+            cfg["thresholds_file"]} <= set(asked)
 
 
 def test_not_committed_asks_git_about_every_file(tmp_path, monkeypatch):
@@ -669,3 +673,41 @@ def test_counts_are_on_disk_before_ap_starts(monkeypatch, tmp_path):
     final = result["models"]["final"]
     assert final["counts_at_validation_thresholds"]["player"]["IoU 0.5"]["tp"] == 4
     assert final["ap"] is None and "finished_utc" not in result
+
+
+@pytest.mark.parametrize("folder, text", [
+    ("runs/test-a", "does not read"), ("data/x/test-run", "does not read"),
+    ("docs/runs/test-run", "does not read"), (".venv/t", "does not read"),
+    ("scratch/test-run", "git ignores"), (".", "inside the repository"),
+])
+def test_test_output_is_refused_where_an_earlier_run_could_not_be_found(
+        monkeypatch, tmp_path, folder, text):
+    """Audit 2, problem 1: test_out under runs/ ran three times without a reason."""
+    rec, cfg = ready(monkeypatch, tmp_path)
+    rec.runs_before, rec.ignored = [], ("scratch",)
+    refused_before_any_read(rec, {**cfg, "test_out": str(tmp_path / folder)}, tmp_path, text)
+    assert not (tmp_path / folder / "STARTED.json").exists()
+
+
+def test_every_folder_the_search_skips_is_refused_as_output(monkeypatch, tmp_path):
+    """The two lists cannot drift apart: both use SKIP_DIRS."""
+    monkeypatch.setattr(ev, "ROOT", str(tmp_path))
+    monkeypatch.setattr(ev, "git_ignores", lambda path: False)
+    for name in ev.SKIP_DIRS:
+        assert ev.output_folder_problem(str(tmp_path / name / "test-run"))
+        assert ev.output_folder_problem(str(tmp_path / "docs" / name / "test-run"))
+    assert ev.output_folder_problem(str(tmp_path / "docs" / "test-run")) is None
+
+
+def test_git_is_asked_whether_the_output_folder_is_ignored(monkeypatch, tmp_path):
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+    (repo / ".gitignore").write_text("scratch/\n*.tmp/\n")
+    monkeypatch.setattr(ev, "ROOT", str(repo))
+    assert ev.git_ignores(str(repo / "scratch" / "test-run")) is True
+    assert ev.git_ignores(str(repo / "docs" / "x.tmp")) is True
+    assert ev.git_ignores(str(repo / "docs" / "test-run")) is False
+    assert "git ignores" in ev.output_folder_problem(str(repo / "scratch" / "test-run"))
+    assert ev.output_folder_problem(str(repo / "docs" / "test-run")) is None
