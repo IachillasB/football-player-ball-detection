@@ -17,6 +17,8 @@ by nothing else.
 Limit of the measurement: a grey frame gives the network's own memory. A real frame
 adds the boxes before NMS, which is small beside it but not zero.
 
+The record holds this process's own figures only.
+
 Exit code 0: within the budget. 3: above the budget. 2: no GPU.
 """
 import argparse

@@ -2,8 +2,8 @@
 machine detail.
 
 The repository is public. Datasets, video, images and model weights stay out (DATA.md),
-and so do keys, e-mail addresses, IP addresses and absolute paths of the machine the
-work ran on. The same text patterns are applied to commit messages, and commit authors
+and so do keys, e-mail addresses, IP addresses, time zones and absolute paths of the
+machine the work ran on. The same text patterns are applied to commit messages, and commit authors
 must use a no-reply address. Only the history present in the checkout is read, so CI
 fetches the whole history (fetch-depth: 0 in .github/workflows/ci.yml).
 
@@ -38,6 +38,10 @@ PATTERNS = {
         r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,4}\.[A-Za-z]{2,24}"),
     "IPv4 address": re.compile(r"(?<![\w.=])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
     "MAC address": re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"),
+    "time zone": re.compile(
+        r"\b(?:Europe|America|Asia|Africa|Australia|Pacific|Atlantic|Indian)/[A-Z][A-Za-z_]+"
+        r"|\b(?:UTC|GMT)\s?[+-]\s?\d{1,2}\b"),
+    "session link": re.compile(r"claude\.ai/code/session_\w+"),
     "private key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
     "token": re.compile(
         r"\b(?:ghp_|gho_|github_pat_|hf_|sk-|AKIA|xox[baprs]-)[A-Za-z0-9_-]{16,}"),
@@ -164,6 +168,8 @@ def test_scan_text_catches_each_kind():
         "e-mail address": "write to some.one@example.org today",
         "IPv4 address": "server at 192.168.1.20 port 8000",
         "MAC address": "adapter 00:1A:2B:3C:4D:5E",
+        "time zone": "times are in Europe/Lisbon",
+        "session link": "see https://claude.ai/code/session_" + "0" * 8,
         "private key": "-----BEGIN OPENSSH PRIVATE KEY-----",
         "token": "hf_" + "a1B2" * 6,
         "key or password assignment": "ROBOFLOW_API_KEY=q9w8e7r6t5",
