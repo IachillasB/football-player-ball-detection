@@ -20,6 +20,8 @@ will be written here until they come from a logged run in this repository.
 | `postprocess.py` | Class thresholds, player track length, ball track filter and gap interpolation (standard library only) |
 | `configs/infer_*.json` | Inference settings: class mapping, thresholds, filter settings |
 | `requirements-lock.txt` | Pinned environment (Python 3.12, PyTorch with CUDA, Ultralytics) |
+| `benchmark.py` | Speed benchmark: model-only and end-to-end frames per second, with device, image size and precision |
+| `Dockerfile`, `requirements-docker.txt` | Image that runs `infer.py` or `benchmark.py` on a mounted video with mounted weights; every package pinned |
 | `tests/` | Checks that run in CI without a GPU or the dataset |
 | `docs/agent-log/` | Audit reports, including rejections |
 
@@ -76,6 +78,55 @@ only the filtering with other settings, on identical detections and without a GP
 So far the pipeline has been run only on synthetic clips with pretrained weights on a
 CPU, to check that the code works. It has not been run on match footage or with the
 fine-tuned model, and there is no accuracy or speed figure yet.
+
+## Speed benchmark
+
+```
+python benchmark.py clip.mp4 --weights best.pt --config configs/infer_finetuned.json \
+    --imgsz 640 --precision 16 --out results/benchmark/640_fp16.json
+```
+
+`benchmark.py` runs the same code as `infer.py` and times every stage of every frame.
+It reports two figures that must not be mixed up:
+
+- **Model only**: the forward pass of the network alone.
+- **End to end**: decoding, resizing, the forward pass, non-maximum suppression, the
+  player tracker and the filters between frames. This is the figure to quote. It leaves
+  out loading the model, the warm-up frames, writing the JSON files, and drawing and
+  encoding an annotated video.
+
+Each output file names the device, image size, precision (FP16 or FP32), batch size
+(always 1) and source resolution. A run is 500 timed frames after 20 warm-up frames,
+repeated 3 times; the median of the repeats is the headline and every repeat is kept.
+Because the filters are offline, the end-to-end figure is a throughput and not a
+latency.
+
+**There is no speed figure yet.** The script has only been tried on a CPU with a
+synthetic clip, to check that it works. Figures for the RTX 2060 Super will be added
+from committed output files once they have been measured on that card.
+
+## Docker
+
+```
+docker build -t football-detect .
+docker run --rm --gpus all --network none \
+    -v "$PWD/weights:/weights:ro" -v "$PWD/video:/data:ro" -v "$PWD/out:/out" \
+    football-detect infer.py /data/clip.mp4 --weights /weights/best.pt \
+    --config configs/infer_finetuned.json --out /out/clip
+```
+
+The image holds the code and its pinned packages only. Weights and video are mounted
+when the container starts, so no trained model and no footage is ever in an image
+layer. `--network none` shows that nothing is downloaded at run time. Replace
+`infer.py ...` by `benchmark.py ...` to run the benchmark in the container.
+
+- The image is about 10 GB on disk, most of it PyTorch with its CUDA libraries.
+- `--gpus all` needs an NVIDIA driver and the NVIDIA Container Toolkit on the host (on
+  Windows: Docker Desktop with WSL 2). Without it the run uses the CPU; the first lines
+  of the output name the device.
+- The container runs as an ordinary user (id 1000). On Linux the mounted output folder
+  must be writable for that user, or add `--user "$(id -u):$(id -g)"`.
+- The image has been built and run on a CPU only. It has not yet been run with a GPU.
 
 ## Checks
 

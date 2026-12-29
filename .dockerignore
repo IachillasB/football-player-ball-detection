@@ -1,0 +1,36 @@
+# Nothing licensed or large goes into an image layer: weights and video are mounted at
+# run time. The Dockerfile copies named files only; this list is the second guard.
+.git
+.github
+.venv
+venv
+.ultralytics
+data
+runs
+out
+results
+docs
+tests
+data_manifest
+**/__pycache__
+**/*.pyc
+.pytest_cache
+*.pt
+*.pth
+*.onnx
+*.engine
+*.torchscript
+*.safetensors
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.zip
+*.tar
+*.tar.gz
+.env
+.env.*

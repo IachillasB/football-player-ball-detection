@@ -110,8 +110,12 @@ def is_cut(previous, current, threshold):
     return bool(diff >= threshold)
 
 
-def detect_video(video, weights, config, device=None, max_frames=None):
-    """Decode, detect and track players. Returns (meta, raw frames, cut frame numbers)."""
+def detect_video(video, weights, config, device=None, max_frames=None, timings=None):
+    """Decode, detect and track players. Returns (meta, raw frames, cut frame numbers).
+
+    If `timings` is a list, one dict of stage times in milliseconds is appended to it
+    per frame (see benchmark.py, which is the only user).
+    """
     import cv2
     import torch
     import ultralytics
@@ -155,9 +159,11 @@ def detect_video(video, weights, config, device=None, max_frames=None):
     started = time.perf_counter()
     index = 0
     while max_frames is None or index < max_frames:
+        t_start = time.perf_counter()
         ok, image = cap.read()
         if not ok:
             break
+        t_decoded = time.perf_counter()
         if config["cut_threshold"] is not None:
             thumb = cv2.cvtColor(cv2.resize(image, (64, 36), interpolation=cv2.INTER_AREA),
                                  cv2.COLOR_BGR2GRAY)
@@ -167,11 +173,14 @@ def detect_video(video, weights, config, device=None, max_frames=None):
                 id_offset = highest_id
             thumb_before = thumb
 
+        t_detect = time.perf_counter()
         result = model.predict(
             image, imgsz=det["imgsz"], conf=det["conf"], iou=det["iou"],
             agnostic_nms=det["agnostic_nms"], max_det=det["max_det"],
             classes=sorted(class_map), quantize=precision, device=device, verbose=False)[0]
+        # Copying the boxes to the CPU waits for the GPU, so the clock below is honest.
         boxes = result.boxes.cpu().numpy()
+        t_detected = time.perf_counter()
         objects = pp.map_classes(
             ((c, s, *b) for c, s, b in zip(boxes.cls, boxes.conf, boxes.xyxy)), class_map)
 
@@ -189,6 +198,17 @@ def detect_video(video, weights, config, device=None, max_frames=None):
             tracker.update(boxes[player_rows], image)
 
         frames.append({"frame": index, "time_s": round(index / fps, 4), "objects": objects})
+        if timings is not None:
+            t_end = time.perf_counter()
+            timings.append({
+                "decode_ms": (t_decoded - t_start) * 1000,
+                # resize and normalise, forward pass, NMS, copy to CPU
+                "detect_ms": (t_detected - t_detect) * 1000,
+                # forward pass only, as timed by Ultralytics (it waits for the GPU)
+                "model_ms": result.speed["inference"],
+                "track_ms": (t_end - t_detected) * 1000,
+                "total_ms": (t_end - t_start) * 1000,
+            })
         index += 1
     cap.release()
     elapsed = time.perf_counter() - started
