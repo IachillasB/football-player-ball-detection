@@ -128,7 +128,9 @@ def test_ready_check_catches_changed_weights_settings_and_missing_thresholds(tmp
     assert "no ball threshold" in ev.check_ready_for_test(cfg, broken)[0]
 
 
-def test_a_second_test_run_is_refused_and_a_justified_one_keeps_the_first(tmp_path):
+def test_a_second_test_run_is_refused_and_a_justified_one_keeps_the_first(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(ev, "ROOT", str(tmp_path))
     base = str(tmp_path / "test-run")
     first = ev.claim_test_run(base, {"git_commit": "abc"})
     assert first == base
@@ -154,12 +156,28 @@ class Recorder:
         self.tmp = tmp_path
         val = tmp_path / "data" / "valid" / "images"
         test = tmp_path / "data" / "test" / "images"
+        for folder in (val, test, val.parent / "labels", test.parent / "labels"):
+            folder.mkdir(parents=True, exist_ok=True)
+        self.folders = {"val": str(val), "test": str(test)}
+        self.ap_folders = dict(self.folders)
+        self.end2end = False
+        self.model_classes = {0, 1}
+        self.history = []
+        self.loose = [] if committed else ["thresholds.json"]
+        self.same = True
+        monkeypatch.setattr(ev, "ROOT", str(tmp_path))
         monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", list(dirty)))
-        monkeypatch.setattr(ev, "git", lambda *a, **k: "thresholds.json" if committed else "")
+        monkeypatch.setattr(ev, "not_committed", lambda paths: [
+            p for p in paths if os.path.basename(p) in self.loose])
+        monkeypatch.setattr(ev, "find_test_runs_in_history", lambda: list(self.history))
         monkeypatch.setattr(ev, "split_folders", lambda data: (
-            {"val": str(val), "test": str(test)}, {0: "ball", 1: "player"}))
+            dict(self.folders), {0: "ball", 1: "player"}))
+        monkeypatch.setattr(ev, "split_folders_any", lambda data: (
+            dict(self.ap_folders), {0: "ball", 1: "player"}))
+        monkeypatch.setattr(ev, "same_images", lambda a, b: self.same)
+        monkeypatch.setattr(ev, "model_class_ids", lambda model: set(self.model_classes))
         monkeypatch.setattr(ev, "load_model", lambda w: (
-            "model", {"end2end": False, "head": "ordinary head followed by NMS"}))
+            "model", {"end2end": self.end2end, "head": "ordinary head followed by NMS"}))
         monkeypatch.setattr(ev, "environment", lambda device: {"device": "cpu"})
         monkeypatch.setattr(ev, "predict_folder", self.predict)
         monkeypatch.setattr(ev, "load_split_labels", self.labels)
@@ -179,6 +197,8 @@ class Recorder:
 
     def ap(self, model, data, split, detect, conf, batch, device, classes, workdir):
         self.calls.append(("ap", split, conf, detect["iou"], detect["max_det"]))
+        if getattr(self, "ap_fails", False):
+            raise FileNotFoundError("'test:' images not found")
         return {"0": {"label_name": "ball", "ap50": 0.5, "ap50_95": 0.2}}
 
 
@@ -217,7 +237,7 @@ def test_the_test_run_records_itself_before_reading_and_cannot_be_repeated(
     assert result["git_commit"] == "c0ffee" and "finished_utc" in result
     assert final["counts_at_validation_thresholds"]["ball"]["threshold"] == 0.2
     assert final["counts_at_validation_thresholds"]["ball"]["IoU 0.5"]["fp"] == 4
-    assert final["ap"]["0"]["ap50"] == 0.5
+    assert final["ap"]["0"]["ap50"] == 0.5 and final["ap_status"] == "ok"
     lines = (out / final["prediction_files"][0]).read_text().splitlines()
     assert len(lines) == 4 and json.loads(lines[0])["image"] == "m1_0"
     assert report["thresholds"]["final"]["player"] == 0.3
@@ -255,6 +275,131 @@ def test_the_test_run_does_not_start_unless_everything_is_fixed(monkeypatch, tmp
     with pytest.raises(ev.EvalError):
         ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
     assert rec.calls == [] and not (tmp_path / "test-run").exists()
+
+
+def refused_before_any_read(rec, cfg, tmp_path, text, **kwargs):
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"), **kwargs)
+    assert text in str(e.value), str(e.value)
+    assert rec.calls == []
+    assert ev.find_test_runs_on_disk(str(tmp_path)) == rec.runs_before
+
+
+def test_the_config_and_the_data_files_must_be_committed(monkeypatch, tmp_path):
+    """Audit 1, problem 1: an untracked config ran the test."""
+    rec, cfg = ready(monkeypatch, tmp_path)
+    rec.runs_before = []
+    asked = []
+    monkeypatch.setattr(ev, "not_committed", lambda paths: asked.extend(paths) or [
+        p for p in paths if os.path.basename(p) in rec.loose])
+    for loose in ("eval.json", "h250.yaml"):
+        rec.loose = [loose]
+        refused_before_any_read(rec, cfg, tmp_path, "not committed")
+    assert {"configs/eval.json", "configs/h250.yaml", cfg["thresholds_file"]} <= set(asked)
+
+
+def test_not_committed_asks_git_about_every_file(tmp_path, monkeypatch):
+    import subprocess
+    repo = tmp_path / "repo"
+    (repo / "configs").mkdir(parents=True)
+    run = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+    run("init", "-q")
+    (repo / "configs" / "tracked.json").write_text("{}")
+    run("add", "configs/tracked.json")
+    run("-c", "user.name=t", "-c", "user.email=t" + "@users.noreply.github.com", "commit", "-qm", "x")
+    (repo / "configs" / "new.json").write_text("{}")
+    (repo / "configs" / "staged.json").write_text("{}")
+    run("add", "configs/staged.json")
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    monkeypatch.setattr(ev, "ROOT", str(repo))
+    assert ev.not_committed(["configs/tracked.json"]) == []
+    assert ev.not_committed(["configs/tracked.json", "configs/new.json", "configs/none.json",
+                             str(outside)]) == ["configs/new.json", "configs/none.json",
+                                                str(outside)]
+    # a file that is only staged counts as tracked here; git_state reports it as a change
+    assert ev.not_committed(["configs/staged.json"]) == []
+    commit, dirty = ev.git_state()
+    assert dirty == ["configs/staged.json"] and len(commit) == 40
+    (repo / "configs" / "tracked.json").write_text("{ }")
+    assert sorted(ev.git_state()[1]) == ["configs/staged.json", "configs/tracked.json"]
+
+
+def test_an_earlier_run_is_found_whatever_output_folder_the_config_names(
+        monkeypatch, tmp_path):
+    """Audit 1, problem 2: another test_out ran the test again without a reason."""
+    rec, cfg = ready(monkeypatch, tmp_path)
+    ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    first_calls = list(rec.calls)
+    other = {**cfg, "test_out": str(tmp_path / "docs" / "test-run-b")}
+    rec.calls, rec.runs_before = [], ["test-run"]
+    refused_before_any_read(rec, other, tmp_path, "already been used")
+    assert first_calls
+    ev.run_test(other, "configs/eval.json", "cpu", str(tmp_path / "work"), rerun_reason="bug")
+    started = json.loads((tmp_path / "docs" / "test-run-b" / "STARTED.json").read_text())
+    assert started["run_number"] == 2 and started["earlier_runs"] == ["test-run"]
+    assert started["rerun_reason"] == "bug"
+
+
+def test_a_run_that_was_committed_and_deleted_still_counts(monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    rec.history, rec.runs_before = ["docs/test-run"], []
+    refused_before_any_read(rec, cfg, tmp_path, "docs/test-run")
+
+
+def test_the_output_folder_must_be_inside_the_repository(monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    rec.runs_before = []
+    outside = {**cfg, "test_out": str(tmp_path.parent / "elsewhere")}
+    refused_before_any_read(rec, outside, tmp_path, "inside the repository")
+
+
+@pytest.mark.parametrize("case", ["no_ap_test_folder", "other_images", "head", "class_ids",
+                                  "model_does_not_load"])
+def test_foreseeable_failures_are_caught_before_the_test_set_is_claimed(
+        monkeypatch, tmp_path, case):
+    """Audit 1, problem 3: an AP data file without a test split spent the test set."""
+    rec, cfg = ready(monkeypatch, tmp_path)
+    rec.runs_before = []
+    text = {"no_ap_test_folder": "ap_data has no test folder",
+            "other_images": "other image names", "head": "head differs",
+            "class_ids": "does not have", "model_does_not_load": "does not load"}[case]
+    if case == "no_ap_test_folder":
+        rec.ap_folders = {"val": rec.folders["val"], "test": None}
+    if case == "other_images":
+        rec.same = False
+    if case == "head":
+        rec.end2end = True
+    if case == "class_ids":
+        rec.model_classes = {0}
+
+    def broken(weights):
+        raise RuntimeError("bad file")
+    if case == "model_does_not_load":
+        monkeypatch.setattr(ev, "load_model", broken)
+    refused_before_any_read(rec, cfg, tmp_path, text)
+
+
+def test_counts_survive_a_failure_in_the_ap_step(monkeypatch, tmp_path):
+    rec, cfg = ready(monkeypatch, tmp_path)
+    rec.ap_fails = True
+    with pytest.raises(ev.EvalError) as e:
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    assert "AP failed for: final" in str(e.value)
+    result = json.loads((tmp_path / "test-run" / "test_result.json").read_text())
+    final = result["models"]["final"]
+    assert final["counts_at_validation_thresholds"]["ball"]["IoU 0.5"]["tp"] == 4
+    assert final["ap"] is None and final["ap_status"].startswith("FAILED: FileNotFoundError")
+    assert "finished_utc" in result
+
+
+def test_test_runs_on_disk_are_found_in_any_folder_but_not_in_data(tmp_path):
+    for folder in ("docs/test-run", "docs/other/deep", "data/x", "runs/y"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "STARTED.json").write_text('{"command": "evaluate.py test"}')
+    (tmp_path / "docs" / "unrelated").mkdir()
+    (tmp_path / "docs" / "unrelated" / "STARTED.json").write_text('{"command": "other tool"}')
+    assert ev.find_test_runs_on_disk(str(tmp_path)) == ["docs/other/deep", "docs/test-run"]
 
 
 def test_only_the_test_command_can_reach_the_test_folder():
@@ -353,7 +498,8 @@ def test_people_and_ball_outside_the_analysed_region():
                    (70, 100, 110, 200),       # one quarter inside: ignore region
                    (900, 100, 940, 200)]}     # outside: dropped
     ball, gts, ignore = ev.clip_truth(by_frame, players, roi)
-    assert ball[0] == {"ball_state": "out", "ball": None}
+    assert ball[0] == {"ball_state": "out", "ball": None,
+                       "labelled_visible_but_outside_region": True}
     assert sorted(g[1:] for g in gts[0]) == [(100, 100, 130, 200), (150, 100, 190, 200),
                                              (200, 100, 240, 200)]
     assert ignore[0] == [(0, 0, 5, 5), (100, 100, 110, 200)]
@@ -391,30 +537,135 @@ def test_supplied_player_boxes_are_read_for_the_labelled_frames(tmp_path):
         ev.read_mot_players(str(path), [2, 3])
 
 
-def test_clip_command_end_to_end_and_refuses_a_second_run(monkeypatch, tmp_path, capsys):
-    raw, labels, meta = synthetic_clip()
+HASH = "ab" * 32
+
+
+def clip_files(tmp_path, monkeypatch, thresholds=None, weights_hash=HASH, raw_conf=0.05,
+               roi=None, labels=None):
+    raw, made, meta = synthetic_clip()
+    labels = made if labels is None else labels
     run_dir = tmp_path / "raw"
     run_dir.mkdir()
     (run_dir / "raw.jsonl").write_text("\n".join(json.dumps(fr) for fr in raw) + "\n")
-    (run_dir / "run.json").write_text(json.dumps({"video_and_model": {
-        **meta, "detect_config": {"conf": 0.05}}}))
-    config = tmp_path / "infer_clip.json"
+    video = {**meta, "roi": roi, "detect_config": {"conf": raw_conf}}
+    if weights_hash:
+        video["weights_sha256"] = weights_hash
+    (run_dir / "run.json").write_text(json.dumps({"video_and_model": video}))
+    config = tmp_path / "clip.json"
     config.write_text(json.dumps({"class_map": {"0": "ball", "1": "player"}, **CLIP_CONFIG}))
+    chosen = tmp_path / "eval_thresholds.json"
+    chosen.write_text(json.dumps(thresholds if thresholds is not None else {
+        "other": {"player": 0.5, "ball": 0.5, "weights_sha256": "cd" * 32},
+        "final": {"player": 0.3, "ball": 0.1, "weights_sha256": HASH}}))
     players = tmp_path / "players.txt"
     players.write_text("".join("%d,1,400,100,40,100,-1,-1,-1,-1\n" % (50 + n) for n in range(12)))
     labels_file = write_labels(tmp_path, labels, method={"ball": "by hand"})
+    monkeypatch.setattr(ev, "ROOT", str(tmp_path))
     monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", []))
-    argv = ["clip", "--raw", str(run_dir), "--config", str(config), "--labels", labels_file,
-            "--players", str(players), "--out", str(tmp_path / "clip-run")]
+    monkeypatch.setattr(ev, "not_committed", lambda paths: [])
+    return ["clip", "--raw", str(run_dir), "--config", str(config), "--labels", labels_file,
+            "--players", str(players), "--thresholds", str(chosen),
+            "--out", str(tmp_path / "clip-run")]
+
+
+def test_clip_command_end_to_end_and_refuses_a_second_run(monkeypatch, tmp_path, capsys):
+    argv = clip_files(tmp_path, monkeypatch)
     assert ev.main(argv) == 0
     result = json.loads((tmp_path / "clip-run" / "clip_result.json").read_text())
     assert result["frames_labelled"] == 12 and result["label_method"] == {"ball": "by hand"}
-    assert result["ball_frames"] == {"visible": 11, "hidden": 1, "out": 0}
+    assert result["ball_frames"]["visible"] == 11 and result["ball_frames"]["hidden"] == 1
     assert len(result["steps"]) == 5 and result["git_commit"] == "c0ffee"
+    # traceable to a model and to its validation thresholds (audit 1, problem 5)
+    assert result["model"] == "final" and result["weights_sha256"] == HASH
+    assert "validation thresholds of model 'final'" in result["thresholds_checked"]
+    assert result["labelled_ball_box_side_px"] == {"min": 10, "median": 10, "max": 10}
+    assert result["raw_frames_before_the_labelled_stretch"] == 0
     table = (tmp_path / "clip-run" / "clip_table.md").read_text()
     assert "5 + ball interpolation" in table and "| 11 | 1 | 0 |" in table
+    assert "Model final (weights sha256 abababababab...)" in table
     with pytest.raises(SystemExit):
         ev.main(argv)                      # the output exists: measured once
     monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", ["configs/infer_clip.json"]))
     with pytest.raises(SystemExit):
         ev.main(argv[:-1] + [str(tmp_path / "clip-run-b")])    # settings not committed
+    monkeypatch.setattr(ev, "git_state", lambda: ("c0ffee", []))
+    assert ev.main(argv[:-1] + [str(tmp_path / "clip-run-c"), "--reason", "bug in run 1"]) == 0
+    again = json.loads((tmp_path / "clip-run-c" / "clip_result.json").read_text())
+    assert again["reason_for_this_run"] == "bug in run 1"
+
+
+def test_the_clip_result_says_what_out_means_and_counts_balls_outside_the_region(
+        monkeypatch, tmp_path):
+    """Audit 1, problem 4. The region ends at y 105: the ball boxes (y 100 to 110) are
+    half outside, except in frames 0 to 3, which are moved up to lie inside. Frame 11 is
+    marked out by the labeller."""
+    _, labels, _ = synthetic_clip()
+    for n, e in enumerate(labels):
+        if n < 4:
+            e["ball"] = [e["ball"][0], 90, e["ball"][2], 100]
+        if n == 11:
+            e["ball_state"], e["ball"] = "out", None
+    argv = clip_files(tmp_path, monkeypatch, roi=[0, 0, 1280, 104], labels=labels)
+    assert ev.main(argv) == 0
+    result = json.loads((tmp_path / "clip-run" / "clip_result.json").read_text())
+    frames = result["ball_frames"]
+    assert (frames["visible"], frames["hidden"], frames["out"]) == (4, 1, 7)
+    assert frames["out_of_which_labelled_visible_but_outside_the_region"] == 6
+    assert frames["out_of_which_marked_out_by_the_labeller"] == 1
+    assert "outside the region" in result["what_out_means"]
+    assert result["what_out_means"] in result["notes"] and result["analysed_region"] == [0, 0, 1280, 104]
+    table = (tmp_path / "clip-run" / "clip_table.md").read_text()
+    assert "out in 7 (1 marked out by the labeller, 6 labelled visible but outside the region)" in table
+    assert "outside the region that the detector" in table
+
+
+@pytest.mark.parametrize("case, text", [
+    ("no_hash", "does not record the hash"),
+    ("unknown_model", "no model in the validation thresholds file"),
+    ("other_thresholds", "are not those chosen on validation"),
+    ("raw_conf", "above a threshold used here"),
+    ("thresholds_not_committed", "not committed"),
+])
+def test_the_clip_is_not_counted_unless_it_traces_to_validation(monkeypatch, tmp_path, case, text, capsys):
+    kwargs = {
+        "no_hash": {"weights_hash": None},
+        "unknown_model": {"weights_hash": "ef" * 32},
+        "other_thresholds": {"thresholds": {"final": {"player": 0.3, "ball": 0.15,
+                                                      "weights_sha256": HASH}}},
+        "raw_conf": {"raw_conf": 0.2},
+        "thresholds_not_committed": {},
+    }[case]
+    argv = clip_files(tmp_path, monkeypatch, **kwargs)
+    if case == "thresholds_not_committed":
+        monkeypatch.setattr(ev, "not_committed", lambda paths: [
+            p for p in paths if p.endswith("eval_thresholds.json")])
+    with pytest.raises(SystemExit) as e:
+        ev.main(argv)
+    assert text in str(e.value)
+    assert not (tmp_path / "clip-run").exists()
+
+
+def test_the_labelling_tool_has_size_buttons_and_lets_altgr_through():
+    """Static check only (audit 1, problem 6): CI has no browser. The behaviour was
+    checked by driving the page in Chromium, see T4-handoff-2.md."""
+    html = (Path(__file__).resolve().parents[1] / "tools" / "label_clip.html").read_text(
+        encoding="utf-8")
+    assert 'id="size-minus"' in html and 'id="size-plus"' in html
+    assert "ev.ctrlKey && !ev.altKey" in html
+    assert "http://" not in html and "https://" not in html      # loads nothing from outside
+
+
+def test_counts_are_on_disk_before_ap_starts(monkeypatch, tmp_path):
+    """A hard stop during AP (here an interrupt, which no handler catches) must find
+    the counts of that model already written."""
+    rec, cfg = ready(monkeypatch, tmp_path)
+
+    def killed(*args):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(ev, "average_precision", killed)
+    with pytest.raises(KeyboardInterrupt):
+        ev.run_test(cfg, "configs/eval.json", "cpu", str(tmp_path / "work"))
+    result = json.loads((tmp_path / "test-run" / "test_result.json").read_text())
+    final = result["models"]["final"]
+    assert final["counts_at_validation_thresholds"]["player"]["IoU 0.5"]["tp"] == 4
+    assert final["ap"] is None and "finished_utc" not in result

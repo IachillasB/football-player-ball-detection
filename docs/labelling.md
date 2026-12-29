@@ -39,18 +39,22 @@ below it is marked "out".
        python scripts/extract_clip_frames.py data/raw/soccertrack_v2/117093.mp4 --players data/raw/soccertrack_v2/117093.txt --start 3000 --count 150 --roi 352,96,3232,640 --out data/clip_117093/frames_3000
 
 2. Open `tools/label_clip.html` in Chrome or Edge (double click). Press
-   "Open frames folder" and choose `data/clip_117093/frames_3000`.
+   "Open frames folder" and choose `data/clip_117093/frames_3000`. The browser asks
+   "Upload 152 files to this site?". Say yes: the page is a file on the disk and has
+   no network access, so nothing leaves the computer.
 
 3. Ball, one pass. Click the centre of the ball; the next frame opens by itself and the
    view follows the ball. `H` if the ball is hidden behind a player, `O` if it is out of
-   the picture. Set the box size once with `[` and `]` so that the red square just
-   holds the ball. Zoom with the wheel, move with the right mouse button.
+   the picture. Set the box size once with the minus and plus buttons in the toolbar
+   (or the `-` and `+` keys) so that the red square just holds the ball. The size
+   matters: it is the tolerance of the headline ball rule. The whole region is shown
+   first; zoom in on the ball with the wheel, move with the right mouse button.
    - Visible means you can see at least part of the ball in THIS frame. Do not click
      where the ball must be because of the frames around it: that is "hidden".
    - A blurred streak counts as visible; click its middle.
 
-4. Referees, second pass. Green boxes are the supplied players. Everyone on the pitch
-   without a green box is a referee (or staff). Press `1`, drag a box around the first
+4. Referees, second pass. Light blue boxes are the supplied players. Everyone on the pitch
+   without a light blue box is a referee (or staff). Press `1`, drag a box around the first
    referee on the first frame, go on 10 frames (`Shift` + right arrow), drag again, and
    so on up to the last frame. The frames between are filled in a straight line and
    drawn dashed. Step through once and redraw wherever the dashed box has left the
@@ -86,6 +90,14 @@ Counting rules, fixed before the run:
   click. IoU 0.5 and IoU 0.3 are reported next to it.
 - A box in a frame where the ball is hidden or out is a false positive. That includes
   an interpolated box that sits where the hidden ball probably is.
+- "Out" covers two cases: the ball is out of the picture, or it is outside the region
+  that the detector is given, for example a high ball above the players. Neither is in
+  the recall. The result counts separately the frames that were labelled visible but
+  lie outside the region; a ball that the labeller marked out because the tool does not
+  show that part of the frame cannot be told apart from one that left the picture.
+- The clip config must carry the thresholds that `evaluate.py val` chose for the model
+  whose weights made the raw detections. `evaluate.py clip` compares the hash of the
+  weights and the thresholds with `configs/eval_thresholds.json` and stops otherwise.
 - A player or referee who is less than half inside the region becomes an ignore region.
 - The filters see all 200 frames; only the 150 labelled ones are counted.
 

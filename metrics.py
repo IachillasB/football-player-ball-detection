@@ -89,8 +89,6 @@ def match_class(preds, gts, cls, rule=("iou", 0.5), ignore=None):
         rows:    [(key, conf, outcome, extra)], outcome "tp", "fp" or "ignored";
                  `extra` is whatever the prediction tuple carries after the box
         labels:  number of labelled boxes of the class
-        missed:  {key: number of labels left without a prediction} at the lowest
-                 confidence present (use counts_from for a threshold)
         matched: [(key, conf)] one entry per label that found a prediction
     """
     rule = check_rule(rule)

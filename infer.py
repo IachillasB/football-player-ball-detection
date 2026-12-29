@@ -25,6 +25,7 @@ configuration and counts. It stores file names only, never folders.
 The filtering is offline: it reads the whole clip before it writes detections.jsonl.
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -115,6 +116,18 @@ def is_cut(previous, current, threshold):
         return False
     diff = abs(current.astype("int16") - previous.astype("int16")).mean()
     return bool(diff >= threshold)
+
+
+def file_sha256(path):
+    """Hash of the weights file, so that a run can be traced to one model: every
+    training run calls its file best.pt. None if the path is not a file."""
+    if not os.path.isfile(str(path)):
+        return None
+    h = hashlib.sha256()
+    with open(str(path), "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def loaded_precision(model):
@@ -264,7 +277,7 @@ def detect_video(video, weights, config, device=None, max_frames=None, timings=N
         "fps": fps, "frames": len(frames), "start_frame": start_frame, "roi": roi,
         # Width that the detector saw. The ball filter measures speed in these widths.
         "analysed_width": roi[2] if roi is not None else width,
-        "weights": os.path.basename(str(weights)),
+        "weights": os.path.basename(str(weights)), "weights_sha256": file_sha256(weights),
         "model_classes_used": {str(i): names[i] for i in sorted(class_map)},
         # `precision` is read back from the loaded model; `precision_asked` is the request
         # after the CPU fallback. They differ if the backend refused FP16.

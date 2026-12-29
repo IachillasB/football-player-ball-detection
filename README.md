@@ -100,8 +100,10 @@ python evaluate.py clip --raw RUN --config configs/clip_117093.json --labels LAB
 - `val` predicts the validation images once and chooses one confidence threshold per
   class (best F1). It writes them to `configs/eval_thresholds.json` with the hash of the
   weights and the detection settings.
-- `test` starts only if no earlier test run exists, nothing tracked is uncommitted, and
-  the weights and settings are those the thresholds were chosen with. It records itself
+- `test` starts only if no earlier test run is on record anywhere in the repository or
+  its history, nothing tracked is uncommitted, the config, thresholds and data files
+  are committed, and the weights and settings are those the thresholds were chosen
+  with. Models and data files are loaded and checked first. It then records itself
   before it opens a test image, so a crashed run still counts. A second run needs a
   written reason and keeps the first.
 - AP50 and AP50-95 come from Ultralytics validation. Precision and recall are counted
@@ -112,7 +114,8 @@ python evaluate.py clip --raw RUN --config configs/clip_117093.json --labels LAB
   uses (ordinary with NMS, or NMS-free) is recorded with every result.
 - `clip` adds one filter step at a time to the same raw detections of the hand-labelled
   frames and counts ball true positives, false positives and missed balls for each
-  (`docs/labelling.md`). `infer.py --start-frame` and `detect.roi` let the detector run
+  (`docs/labelling.md`). It stops unless the clip config carries the validation
+  thresholds of the model whose weights, by hash, made the detections. `infer.py --start-frame` and `detect.roi` let the detector run
   on a stretch and a region of a video; boxes stay in pixels of the whole frame.
 
 ## Speed benchmark

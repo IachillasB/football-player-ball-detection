@@ -12,21 +12,31 @@ val   For every model in the config: predict the VALIDATION images once at a low
       and the detection settings. Results go to docs/val-run/. Commit both.
 
 test  The test set is used ONCE. This command starts only if
-        - docs/test-run/ does not exist,
-        - the working tree has no uncommitted change to a tracked file, so that the
-          commit recorded with the result is the code, thresholds and settings used,
+        - no earlier test run is on record: no STARTED.json of a test run anywhere in
+          the repository folder or in the git history, whatever output folder the
+          config names,
+        - the working tree has no uncommitted change to a tracked file, and the config
+          file, the thresholds file and every data file they name are committed, so
+          that the commit recorded with the result holds the code, thresholds and
+          settings used,
         - every model has thresholds from `val`, and the weights on disk still have the
           hash, and the config the detection settings, that the thresholds were chosen
-          with.
+          with,
+        - every model loads, has the head and the class ids that are expected, and
+          every data file resolves to a test folder with the same image names.
       It writes docs/test-run/STARTED.json BEFORE it opens a test image. A run that
       crashes has still used the test set and stays on record. A second run needs
-      --rerun-reason, goes to docs/test-run-2/ and leaves the first where it is.
+      --rerun-reason, goes to the next free folder and leaves the first where it is.
+      The counts of a model are on disk before its AP is computed, and a failure in
+      the AP step is recorded without losing them.
       Nothing is chosen from a test result: all models of the config are scored in the
       same session at thresholds fixed beforehand.
 
 clip  Ball and player counts on the hand-labelled clip for each filter step, from the
       raw detections of one infer.py run (so every row starts from the same boxes).
-      Needs no GPU and no video.
+      Needs no GPU and no video. The raw run records the hash of its weights; the
+      thresholds of the clip config must equal those chosen on validation for the
+      model with that hash, otherwise the command stops.
 
 Where each number comes from:
   - AP50 and AP50-95 per class: Ultralytics `model.val` on the named split, with `conf`,
@@ -100,19 +110,45 @@ def match_id(stem):
     return m.group(1) if m else stem
 
 
-def git(*args, cwd=ROOT):
-    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def git(*args, cwd=None):
+    out = subprocess.run(["git", *args], cwd=cwd or ROOT, capture_output=True, text=True)
     if out.returncode != 0:
         raise EvalError("git %s failed: %s" % (" ".join(args), out.stderr.strip()))
-    return out.stdout.strip()
+    return out.stdout.rstrip("\n")
 
 
-def git_state(cwd=ROOT):
+def git_state(cwd=None):
     """(commit, list of tracked files with uncommitted changes)."""
-    commit = git("rev-parse", "HEAD", cwd=cwd)
+    commit = git("rev-parse", "HEAD", cwd=cwd).strip()
+    # Two status columns and a space come before the name; do not strip the line.
     dirty = [line[3:] for line in
-             git("status", "--porcelain", "--untracked-files=no", cwd=cwd).splitlines()]
+             git("status", "--porcelain", "--untracked-files=no", cwd=cwd).splitlines()
+             if line.strip()]
     return commit, dirty
+
+
+def not_committed(paths, cwd=None):
+    """Those of `paths` that are not files tracked by git in this repository.
+
+    Together with a clean `git_state` this means: the file is in the recorded commit,
+    byte for byte.
+    """
+    root = cwd or ROOT
+    missing = []
+    for path in paths:
+        full = os.path.abspath(resolve(path))
+        try:
+            relative = os.path.relpath(full, root)
+        except ValueError:
+            relative = ".."
+        if relative.startswith("..") or not os.path.isfile(full):
+            missing.append(path)
+            continue
+        out = subprocess.run(["git", "ls-files", "--error-unmatch", "--", relative],
+                             cwd=root, capture_output=True, text=True)
+        if out.returncode != 0:
+            missing.append(path)
+    return missing
 
 
 def rel(path):
@@ -222,7 +258,18 @@ def labels_dir_of(images_dir):
 
 
 def split_folders(data_yaml):
-    """{"val": folder, "test": folder} and the label class names of a data config."""
+    """{"val": folder, "test": folder} and the label class names of a data config.
+
+    The class names must be player and ball: this is the config the counts use."""
+    folders, names = split_folders_any(data_yaml)
+    bad = sorted(set(names.values()) - set(pp.CLASSES))
+    if bad:
+        raise EvalError("the data config has classes other than player and ball: %s" % bad)
+    return folders, names
+
+
+def split_folders_any(data_yaml):
+    """As split_folders, for any class names (the COCO-id label set of a pretrained model)."""
     from ultralytics.data.utils import check_det_dataset
 
     data = check_det_dataset(resolve(data_yaml), autodownload=False)
@@ -238,10 +285,12 @@ def split_folders(data_yaml):
                                         == os.path.normcase(os.path.abspath(folders["test"]))):
         raise EvalError("validation and test point at the same folder")
     names = {int(k): v for k, v in data["names"].items()}
-    bad = sorted(set(names.values()) - set(pp.CLASSES))
-    if bad:
-        raise EvalError("the data config has classes other than player and ball: %s" % bad)
     return folders, names
+
+
+def same_images(folder_a, folder_b):
+    """True if two image folders hold the same file names (names only, no image read)."""
+    return list_images(folder_a) == list_images(folder_b)
 
 
 def list_images(folder):
@@ -263,6 +312,10 @@ def load_model(weights):
     return model, {"end2end": end2end,
                    "head": "NMS-free (end2end): iou has no effect" if end2end
                            else "ordinary head followed by NMS"}
+
+
+def model_class_ids(model):
+    return set(int(i) for i in model.names)
 
 
 def predict_folder(model, folder, class_map, detect, conf, batch, device):
@@ -387,7 +440,11 @@ def run_val(cfg, config_path, device, workdir):
         chosen, curves = {}, {}
         for cls in pp.CLASSES:
             matching = mt.match_class(preds, gts, cls, ("iou", 0.5))
-            conf, _, curve = mt.choose_conf(matching)
+            conf, counts, curve = mt.choose_conf(matching)
+            if counts["tp"] == 0:
+                print("WARNING: %s: no %s was found on validation at any threshold; the "
+                      "threshold %.2f is the lowest of the grid, not a choice"
+                      % (name, cls, conf))
             chosen[cls] = conf
             curves[cls] = [[c, f] for c, f in curve]
         thresholds_out[name] = {
@@ -445,29 +502,101 @@ def check_ready_for_test(cfg, thresholds, hash_of=sha256):
     return problems
 
 
-def claim_test_run(base, record, rerun_reason=None):
+SKIP_DIRS = {".git", "data", "runs", "datasets", ".venv", "venv", "node_modules",
+             "__pycache__", ".ultralytics", ".pytest_cache"}
+
+
+def find_test_runs_on_disk(root=None):
+    """Folders under the repository that hold the STARTED.json of a test run."""
+    root = root or ROOT
+    found = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        if "STARTED.json" in files:
+            try:
+                record = read_json(os.path.join(folder, "STARTED.json"))
+            except (OSError, ValueError):
+                record = {}
+            if not isinstance(record, dict) or record.get("command", "evaluate.py test") \
+                    == "evaluate.py test":
+                found.append(os.path.relpath(folder, root).replace(os.sep, "/"))
+    return sorted(found)
+
+
+def find_test_runs_in_history():
+    """Folders of test runs that were ever committed, also if deleted since."""
+    out = git("log", "--all", "--diff-filter=A", "--name-only", "--format=", "--",
+              "STARTED.json", "*/STARTED.json")
+    return sorted({os.path.dirname(line.strip()) or "." for line in out.splitlines()
+                   if line.strip()})
+
+
+def earlier_test_runs():
+    return sorted(set(find_test_runs_on_disk()) | set(find_test_runs_in_history()))
+
+
+def claim_test_run(base, record, rerun_reason=None, earlier=()):
     """Create the output folder of a test run and write STARTED.json. Returns the folder.
 
-    Refuses if an earlier run exists, unless a reason is given; then the next free
-    folder `<base>-2`, `<base>-3`, ... is used and every earlier folder is kept.
+    `earlier` lists every test run on record (earlier_test_runs), wherever its output
+    is. If there is one, or `base` exists, a reason is needed; then the next free folder
+    `<base>-2`, `<base>-3`, ... is used and every earlier folder is kept.
     """
-    earlier = []
+    earlier = sorted(set(earlier))
     folder, n = base, 1
     while os.path.exists(folder):
-        earlier.append(os.path.basename(folder))
+        if rel(folder) not in earlier:
+            earlier.append(rel(folder))
         n += 1
         folder = "%s-%d" % (base, n)
     if earlier and not (rerun_reason and rerun_reason.strip()):
         raise EvalError(
-            "the test set has already been used (%s exists). The plan allows one test "
-            "run. If a bug forces another, pass --rerun-reason \"...\": the earlier "
+            "the test set has already been used (on record: %s). The plan allows one "
+            "test run. If a bug forces another, pass --rerun-reason \"...\": the earlier "
             "output is kept and the reason is recorded." % ", ".join(earlier))
     os.makedirs(folder)
     write_json(os.path.join(folder, "STARTED.json"),
-               {**record, "run_number": n, "earlier_runs": earlier,
+               {**record, "run_number": len(earlier) + 1, "earlier_runs": earlier,
                 "rerun_reason": rerun_reason if earlier else None,
                 "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     return folder
+
+
+def preflight_models(cfg, thresholds, folders):
+    """Load every model and check what could still fail after the test set is claimed.
+
+    Reads no test image: only file names, data configs and the weights.
+    Returns (loaded models {name: (model, head)}, problems).
+    """
+    loaded, problems = {}, []
+    for name, m in cfg["models"].items():
+        try:
+            model, head = load_model(resolve(m["weights"]))
+        except Exception as e:                       # any loading error stops the run here
+            problems.append("model %r does not load: %s" % (name, e))
+            continue
+        loaded[name] = (model, head)
+        if head["end2end"] != thresholds[name].get("end2end"):
+            problems.append("model %r: the head differs from the validation run" % name)
+        absent = sorted(set(pp.parse_class_map(m["class_map"])) - model_class_ids(model))
+        if absent:
+            problems.append("model %r: class_map names class id(s) %s, which the model "
+                            "does not have" % (name, absent))
+        if m.get("ap_data"):
+            try:
+                ap_folders, _ = split_folders_any(m["ap_data"])
+            except Exception as e:
+                problems.append("model %r: ap_data does not resolve: %s" % (name, e))
+                continue
+            if ap_folders["test"] is None or not os.path.isdir(ap_folders["test"]):
+                problems.append("model %r: ap_data has no test folder, so AP on the test "
+                                "set would fail after the run has started" % name)
+            elif not os.path.isdir(labels_dir_of(ap_folders["test"])):
+                problems.append("model %r: ap_data has no labels next to its test images" % name)
+            elif not same_images(ap_folders["test"], folders["test"]):
+                problems.append("model %r: the test folder of ap_data holds other image "
+                                "names than the test folder of the data config" % name)
+    return loaded, problems
 
 
 def run_test(cfg, config_path, device, workdir, rerun_reason=None):
@@ -479,25 +608,41 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None):
     thresholds_path = resolve(cfg["thresholds_file"])
     if not os.path.exists(thresholds_path):
         raise EvalError("no thresholds file: run `evaluate.py val` and commit it first")
-    if not git("ls-files", "--", os.path.relpath(thresholds_path, ROOT)):
-        raise EvalError("the thresholds file is not committed")
+    inputs = [config_path, cfg["thresholds_file"], cfg["data"]] \
+        + [m["ap_data"] for m in cfg["models"].values() if m.get("ap_data")]
+    loose = not_committed(sorted(set(inputs)))
+    if loose:
+        raise EvalError("not committed in this repository: %s. The config, the thresholds "
+                        "and the data files of the test run must be in the commit that "
+                        "the result records." % ", ".join(rel(p) for p in loose))
+    out_base = os.path.abspath(resolve(cfg["test_out"]))
+    if os.path.relpath(out_base, ROOT).startswith(".."):
+        raise EvalError("test_out must be a folder inside the repository")
     thresholds = read_json(thresholds_path)
     problems = check_ready_for_test(cfg, thresholds)
     folders, names = split_folders(cfg["data"])
-    if folders["test"] is None:
+    if folders["test"] is None or not os.path.isdir(folders["test"]):
         problems.append("the data config names no test folder")
+    elif not os.path.isdir(labels_dir_of(folders["test"])):
+        problems.append("no labels folder next to the test images")
+    if problems:
+        raise EvalError("not ready for the test run:\n  - " + "\n  - ".join(problems))
+    earlier = earlier_test_runs()
+    if earlier and not (rerun_reason and rerun_reason.strip()):
+        claim_test_run(out_base, {}, rerun_reason, earlier)       # raises, creates nothing
+    loaded, problems = preflight_models(cfg, thresholds, folders)
     if problems:
         raise EvalError("not ready for the test run:\n  - " + "\n  - ".join(problems))
 
     record = {"command": "evaluate.py test", "git_commit": commit,
-              "config_file": rel(config_path), "thresholds_file": cfg["thresholds_file"],
+              "config_file": rel(config_path), "thresholds_file": rel(thresholds_path),
               "thresholds": thresholds, "environment": environment(device)}
-    out = claim_test_run(resolve(cfg["test_out"]), record, rerun_reason)   # no test image read before this line
+    out = claim_test_run(out_base, record, rerun_reason, earlier)   # no test image read before this line
     report = {"split": "test", **record, "models": {}}
+    result_file = os.path.join(out, "test_result.json")
+    failed = []
     for name, m in cfg["models"].items():
-        model, head = load_model(resolve(m["weights"]))
-        if head["end2end"] != thresholds[name]["end2end"]:
-            raise EvalError("model %r: the head differs from the validation run" % name)
+        model, head = loaded[name]
         class_map = pp.parse_class_map(m["class_map"])
         preds, sizes = predict_folder(model, folders["test"], class_map, m["detect"],
                                       cfg["predict_conf"], cfg["batch"], device)
@@ -509,18 +654,27 @@ def run_test(cfg, config_path, device, workdir, rerun_reason=None):
                  "matches": len({match_id(s) for s in sizes}),
                  "predict_conf": cfg["predict_conf"],
                  "counts_at_validation_thresholds": score(preds, gts, chosen),
-                 "prediction_files": write_predictions(out, name, preds)}
-        if m.get("ap_data"):
-            entry["ap"] = average_precision(model, m["ap_data"], "test", m["detect"],
-                                            cfg["ap_conf"], cfg["batch"], device,
-                                            m.get("ap_classes"), workdir)
-            entry["ap_conf"] = cfg["ap_conf"]
-        else:
-            entry["ap"] = None
+                 "prediction_files": write_predictions(out, name, preds),
+                 "ap": None, "ap_status": "not asked (no ap_data)"}
         report["models"][name] = entry
-        write_json(os.path.join(out, "test_result.json"), report)   # after every model
+        write_json(result_file, report)          # the counts are on disk before AP starts
+        if m.get("ap_data"):
+            entry["ap_conf"] = cfg["ap_conf"]
+            try:
+                entry["ap"] = average_precision(model, m["ap_data"], "test", m["detect"],
+                                                cfg["ap_conf"], cfg["batch"], device,
+                                                m.get("ap_classes"), workdir)
+                entry["ap_status"] = "ok"
+            except Exception as e:               # keep the counts, record the failure
+                entry["ap_status"] = "FAILED: %s: %s" % (type(e).__name__, str(e)[:300])
+                failed.append(name)
+            write_json(result_file, report)
     report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    write_json(os.path.join(out, "test_result.json"), report)
+    write_json(result_file, report)
+    if failed:
+        raise EvalError("the test run is on record in %s with the counts of every model, "
+                        "but AP failed for: %s. See ap_status in test_result.json. Another "
+                        "run needs --rerun-reason." % (rel(out), ", ".join(failed)))
     print("wrote %s/test_result.json. Commit the whole folder. Do not change the model "
           "or the thresholds because of what it says." % rel(out))
     return report
@@ -591,11 +745,13 @@ def clip_truth(by_frame, players, roi):
     ball, gts, ignore = {}, {}, {}
     for f, entry in by_frame.items():
         state, box = entry["ball_state"], entry.get("ball")
+        moved = False
         if state == "visible":
             cut, share = clip_region(tuple(box), roi)
             if share < 0.5:
-                state, box = "out", None        # outside the analysed region
-        ball[f] = {"ball_state": state, "ball": tuple(box) if state == "visible" else None}
+                state, box, moved = "out", None, True     # outside the analysed region
+        ball[f] = {"ball_state": state, "ball": tuple(box) if state == "visible" else None,
+                   "labelled_visible_but_outside_region": moved}
         gts[f], ignore[f] = [], [tuple(r) for r in entry.get("ignore", [])]
         people = list(players[f]) + [tuple(r["xyxy"]) for r in entry.get("referees", [])]
         for person in people:
@@ -660,16 +816,61 @@ def sensitivity(raw, meta, final, ball):
     return rows
 
 
+OUT_MEANS = ("\"Out\" covers two cases that the labels cannot tell apart: the ball is out of "
+             "the picture, or it is in the picture but outside the region that the detector "
+             "was given (for example a high ball above the players). Frames marked out or "
+             "hidden are not in the recall: recall is over the frames where the ball was "
+             "visible inside the region.")
+
+
+def validation_thresholds_for(weights_hash, thresholds):
+    """(model name, {"player": c, "ball": c}) of the model with this weights hash."""
+    for name, t in sorted(thresholds.items()):
+        if t.get("weights_sha256") == weights_hash:
+            return name, {cls: t[cls] for cls in pp.CLASSES}
+    return None, None
+
+
+def check_clip_inputs(config, meta, thresholds, labelled, raw_frames):
+    """What must hold before the clip is counted. Returns (model name, problems)."""
+    problems = []
+    lowest = min(0.25, *config["thresholds"].values())
+    if meta["detect_config"]["conf"] > lowest:
+        problems.append("the raw detections were saved at conf %s, above a threshold used "
+                        "here (%s)" % (meta["detect_config"]["conf"], lowest))
+    missing = sorted(f for f in labelled if f not in raw_frames)
+    if missing:
+        problems.append("labelled frames missing from the raw detections, e.g. %s" % missing[:3])
+    name = None
+    weights_hash = meta.get("weights_sha256")
+    if not weights_hash:
+        problems.append("the raw run does not record the hash of its weights; run infer.py "
+                        "again with this version")
+    else:
+        name, chosen = validation_thresholds_for(weights_hash, thresholds)
+        if name is None:
+            problems.append("no model in the validation thresholds file has the weights "
+                            "hash of the raw run: run `evaluate.py val` for this model first")
+        elif chosen != {cls: config["thresholds"][cls] for cls in pp.CLASSES}:
+            problems.append("the thresholds of the clip config %s are not those chosen on "
+                            "validation for model %r %s"
+                            % (config["thresholds"], name, chosen))
+    return name, problems
+
+
 def run_clip(args):
     out = resolve(args.out)
     if os.path.exists(out):
         raise EvalError("%s exists. The clip is measured once with settings fixed "
-                        "beforehand; keep that result and use another --out with a reason "
-                        "in the hand-off if a bug forces a second run." % rel(out))
+                        "beforehand; keep that result. If a bug forces a second run, use "
+                        "another --out and give the reason with --reason." % rel(out))
     commit, dirty = git_state()
     if dirty:
         raise EvalError("uncommitted changes in tracked files (%s). Commit the filter "
                         "settings before the clip is measured." % ", ".join(dirty[:5]))
+    loose = not_committed([args.config, args.thresholds])
+    if loose:
+        raise EvalError("not committed in this repository: %s" % ", ".join(rel(p) for p in loose))
     try:
         config = pp.merged_config({k: v for k, v in read_json(args.config).items()
                                    if k in pp.DEFAULTS})
@@ -677,35 +878,51 @@ def run_clip(args):
         raise EvalError("configuration error: %s" % e)
     run = read_json(os.path.join(args.raw, "run.json"))
     meta = run["video_and_model"]
-    raw = [json.loads(line) for line in open(os.path.join(args.raw, "raw.jsonl"), encoding="utf-8")
-           if line.strip()]
+    with open(os.path.join(args.raw, "raw.jsonl"), encoding="utf-8") as f:
+        raw = [json.loads(line) for line in f if line.strip()]
     doc, by_frame = load_clip_labels(args.labels)
-    lowest = min(0.25, *config["thresholds"].values())
-    if meta["detect_config"]["conf"] > lowest:
-        raise EvalError("the raw detections were saved at conf %s, above a threshold used here"
-                        % meta["detect_config"]["conf"])
-    have = {fr["frame"] for fr in raw}
-    missing = sorted(f for f in by_frame if f not in have)
-    if missing:
-        raise EvalError("labelled frames missing from the raw detections, e.g. %s" % missing[:3])
+    model_name, problems = check_clip_inputs(config, meta, read_json(resolve(args.thresholds)),
+                                             by_frame, {fr["frame"] for fr in raw})
+    if problems:
+        raise EvalError("not ready for the clip run:\n  - " + "\n  - ".join(problems))
     roi = meta.get("roi")
     players = read_mot_players(args.players, by_frame)
     ball, gts, ignore = clip_truth(by_frame, players, roi)
     steps = clip_steps(config)
+    raw_numbers = [fr["frame"] for fr in raw]
+    sides = sorted(max(v["ball"][2] - v["ball"][0], v["ball"][3] - v["ball"][1])
+                   for v in ball.values() if v["ball"] is not None)
+    moved = sum(1 for v in ball.values() if v["labelled_visible_but_outside_region"])
+    ball_frames = {s: sum(1 for v in ball.values() if v["ball_state"] == s)
+                   for s in mt.BALL_STATES}
+    ball_frames["out_of_which_labelled_visible_but_outside_the_region"] = moved
+    ball_frames["out_of_which_marked_out_by_the_labeller"] = ball_frames["out"] - moved
     result = {
         "git_commit": commit, "config_file": rel(args.config),
+        "reason_for_this_run": args.reason,
         "labels_file": rel(args.labels), "labels_sha256": sha256(args.labels),
         "label_method": doc.get("method"), "video_and_model": meta,
+        "model": model_name, "weights_sha256": meta["weights_sha256"],
+        "thresholds_file": rel(resolve(args.thresholds)),
+        "thresholds_checked": "equal to the validation thresholds of model %r" % model_name,
         "frames_labelled": len(by_frame), "first_frame": min(by_frame),
         "raw_frames_used_by_the_filters": len(raw),
-        "ball_frames": {s: sum(1 for v in ball.values() if v["ball_state"] == s)
-                        for s in mt.BALL_STATES},
+        "raw_frames_before_the_labelled_stretch": sum(1 for n in raw_numbers if n < min(by_frame)),
+        "raw_frames_after_the_labelled_stretch": sum(1 for n in raw_numbers if n > max(by_frame)),
+        "analysed_region": roi,
+        "ball_frames": ball_frames,
+        "what_out_means": OUT_MEANS,
+        "labelled_ball_box_side_px": ({"min": sides[0], "median": sides[len(sides) // 2],
+                                       "max": sides[-1]} if sides else None),
         "player_boxes": sum(len(v) for v in gts.values()),
         "notes": [
             "Filters run on all raw frames; only labelled frames are counted.",
             "The ball filter is offline: it reads the whole clip before it decides.",
-            "A box on a frame whose ball is hidden or out of view counts as a false "
-            "positive, interpolated boxes included.",
+            OUT_MEANS,
+            "A box on a frame whose ball is hidden or out counts as a false positive, "
+            "interpolated boxes included.",
+            "The headline ball rule allows a distance of one labelled box side, and the "
+            "labeller set that side by hand (see labelled_ball_box_side_px).",
             "Player labels are the supplied boxes of the 22 players plus hand-labelled "
             "referees; other people are ignore regions if labelled, false positives if not.",
             "One short clip shows how the filters behave, not how they perform in general.",
@@ -724,11 +941,20 @@ def run_clip(args):
             b["tp_interpolated"], b["fp_interpolated"], b["precision"], b["recall"],
             p["precision"], p["recall"]))
     table = "\n".join(lines)
+    side = result["labelled_ball_box_side_px"]
+    header = (
+        "Model %s (weights sha256 %s...), thresholds as chosen on validation. %d labelled "
+        "frames: ball visible inside the analysed region in %d, hidden in %d, out in %d "
+        "(%d marked out by the labeller, %d labelled visible but outside the region).\n\n"
+        "%s\n\nBall matched when the centre of the box is within one labelled box side "
+        "of the labelled centre (side set by hand: %s px); players at IoU 0.5.\n"
+        % (model_name, meta["weights_sha256"][:12], len(by_frame), ball_frames["visible"],
+           ball_frames["hidden"], ball_frames["out"], ball_frames["out"] - moved, moved,
+           OUT_MEANS, "median %s, %s to %s" % (side["median"], side["min"], side["max"])
+           if side else "no visible ball"))
     with open(os.path.join(out, "clip_table.md"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("Ball matched when the centre of the box is within one ball size of the labelled "
-                "centre; "
-                "players at IoU 0.5. %d labelled frames (ball visible in %d).\n\n%s\n"
-                % (len(by_frame), result["ball_frames"]["visible"], table))
+        f.write("%s\n%s\n" % (header, table))
+    print(header)
     print(table)
     return result
 
@@ -752,6 +978,10 @@ def main(argv=None):
     p.add_argument("--config", required=True, help="infer config with the final settings")
     p.add_argument("--labels", required=True, help="label file from tools/label_clip.html")
     p.add_argument("--players", required=True, help="supplied player boxes (MOT text)")
+    p.add_argument("--thresholds", default="configs/eval_thresholds.json",
+                   help="validation thresholds written by `evaluate.py val`")
+    p.add_argument("--reason", default=None,
+                   help="why this is not the first clip run, if it is not; recorded")
     p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     try:

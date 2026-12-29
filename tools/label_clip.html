@@ -23,6 +23,7 @@ in docs/labelling.md exercise: interpolation between referee keyframes and the e
   #bar button.on { background: #1f6feb; border-color: #1f6feb; }
   #bar input[type=file] { display: none; }
   #status { margin-left: auto; }
+  #refid { display: inline-block; min-width: 130px; }
   #overview { display: block; width: 100%; cursor: pointer; background: #000; }
   #view { display: block; width: 100%; background: #000; cursor: crosshair; }
   #help { padding: 6px 10px; color: #b8bcc4; }
@@ -41,6 +42,7 @@ in docs/labelling.md exercise: interpolation between referee keyframes and the e
   <button id="m-ref">Referee (R)</button>
   <button id="m-ign">Ignore region (I)</button>
   <span id="refid"></span>
+  <span>Ball box <button id="size-minus" title="smaller">&minus;</button> <b id="size">8</b> px <button id="size-plus" title="larger">+</button></span>
   <label><input id="checked" type="checkbox"> I looked at every frame and every referee has a box</label>
   <button id="export">Save labels file</button>
   <span id="status">No folder opened.</span>
@@ -50,7 +52,7 @@ in docs/labelling.md exercise: interpolation between referee keyframes and the e
 <div id="help">
   <span id="msg"></span>
   <b>Ball:</b> click the centre of the ball, the next frame opens.
-  <kbd>H</kbd> hidden behind a player, <kbd>O</kbd> out of the picture, <kbd>[</kbd> <kbd>]</kbd> box size.
+  <kbd>H</kbd> hidden behind a player, <kbd>O</kbd> out of the picture, box size with the <b>&minus;</b> and <b>+</b> buttons above (or the <kbd>-</kbd> and <kbd>+</kbd> keys): the red square should just hold the ball.
   <b>Referee:</b> pick a number <kbd>1</kbd>-<kbd>6</kbd>, drag a box every 10 frames or so and on the first and last frame;
   the frames between are filled in a straight line (dashed), redraw where it drifts.
   <b>Ignore:</b> drag a region over people who are neither players nor referees (all frames).
@@ -194,13 +196,16 @@ async function bitmap(f) {
   }
   return cache.get(f);
 }
+// The frame number changes only together with the picture: a click made while the
+// next picture is still loading belongs to the frame that is on the screen.
+let wanted = null;
 async function go(f) {
   if (!info) return;
-  frame = Math.max(info.first_frame, Math.min(last(), f));
-  const wanted = frame;
-  const bmp = await bitmap(frame);
-  if (wanted !== frame) return;
-  image = bmp;
+  const target = Math.max(info.first_frame, Math.min(last(), f));
+  wanted = target;
+  const bmp = await bitmap(target);
+  if (wanted !== target) return;
+  frame = target; image = bmp;
   for (let k = 1; k <= 3; k++) if (frame + k <= last()) bitmap(frame + k);
   follow(); draw();
 }
@@ -208,7 +213,7 @@ function resize() {
   over.width = over.clientWidth;
   over.height = info ? Math.round(Math.min(170, over.width * info.roi[3] / info.roi[2])) : 90;
   view.width = view.clientWidth; view.height = Math.max(300, window.innerHeight - view.getBoundingClientRect().top - 100);
-  if (info && !zoom) { zoom = Math.max(view.width / info.roi[2], 2); ox = 0; oy = 0; }
+  if (info && !zoom) { zoom = view.width / info.roi[2]; ox = 0; oy = 0; }   // whole region first
   clampView(); draw();
 }
 window.addEventListener("resize", resize);
@@ -243,7 +248,7 @@ function draw() {
   if (!info || !image) return;
   vctx.imageSmoothingEnabled = zoom < 1;
   vctx.drawImage(image, ox, oy, view.width / zoom, view.height / zoom, 0, 0, view.width, view.height);
-  for (const p of players[frame] || []) rect(vctx, p.slice(1), "rgba(90,220,120,0.8)", [], 1);
+  for (const p of players[frame] || []) rect(vctx, p.slice(1), "rgba(0,229,255,0.95)", [], 1.5);
   for (const r of ignore) rect(vctx, r, "rgba(200,200,200,0.9)", [2, 4], 2);
   vctx.font = "13px system-ui";
   for (const id of Object.keys(referees)) {
@@ -269,7 +274,8 @@ function draw() {
   const done = Object.keys(ball).length, state = b ? (b.state === "visible" ? "ball marked" : "ball " + b.state) : "ball NOT labelled";
   $("status").innerHTML = "Frame " + frame + " (" + (frame - info.first_frame + 1) + " of " + info.frames + "): <span class='" + (b ? "ok" : "todo") + "'>" + state + "</span>"
     + " &nbsp; ball labels <span class='" + (done === info.frames ? "ok" : "todo") + "'>" + done + "/" + info.frames + "</span>"
-    + " &nbsp; referees " + Object.keys(referees).length + " &nbsp; ball box " + ballSize + " px";
+    + " &nbsp; referees " + Object.keys(referees).length;
+  $("size").textContent = ballSize;
   $("refid").textContent = mode === "ref" ? "drawing referee " + refId : "";
 }
 
@@ -314,15 +320,26 @@ over.addEventListener("mousedown", ev => {
   oy = (ev.clientY - r.top) * over.height / r.height / s - view.height / zoom / 2;
   clampView(); draw();
 });
+// The size of the ball box. Buttons, so that it works on every keyboard layout.
+function changeBallSize(delta) {
+  ballSize = Math.max(3, Math.min(40, ballSize + delta));
+  if (info && ball[frame] && ball[frame].state === "visible") { ball[frame].size = ballSize; save(); }
+  draw(); $("size").textContent = ballSize;
+}
+$("size-minus").addEventListener("click", ev => { changeBallSize(-1); ev.target.blur(); });
+$("size-plus").addEventListener("click", ev => { changeBallSize(1); ev.target.blur(); });
 window.addEventListener("keydown", ev => {
-  if (!info || ev.ctrlKey || ev.metaKey) return;
+  // Ctrl alone is a browser shortcut. Ctrl together with Alt is how Windows reports
+  // AltGr, which some layouts need for a character, so that is let through.
+  if (!info || ev.metaKey || (ev.ctrlKey && !ev.altKey)) return;
   const k = ev.key.toLowerCase(), step = ev.shiftKey ? 10 : 1;
   if (k === "arrowright" || k === "d") go(frame + step);
   else if (k === "arrowleft" || k === "a") go(frame - step);
   else if (k === "b") setMode("ball"); else if (k === "r") setMode("ref"); else if (k === "i") setMode("ign");
   else if (k >= "1" && k <= "6") { refId = Number(k); setMode("ref"); }
   else if (k === "h" || k === "o") { ball[frame] = { state: k === "h" ? "hidden" : "out" }; save(); if (frame < last()) go(frame + 1); else draw(); }
-  else if (k === "[" || k === "]") { ballSize = Math.max(3, Math.min(40, ballSize + (k === "]" ? 1 : -1))); if (ball[frame] && ball[frame].state === "visible") { ball[frame].size = ballSize; save(); } draw(); }
+  else if (k === "[" || k === "-") changeBallSize(-1);
+  else if (k === "]" || k === "+" || k === "=") changeBallSize(1);
   else if (k === "u") go(firstUnlabelled());
   else if (k === "x") {
     if (mode === "ball") delete ball[frame];

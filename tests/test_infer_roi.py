@@ -75,3 +75,16 @@ def test_bad_regions_are_configuration_errors():
     for roi in ([0, 0, 640], [0, 0, 0, 320], [-1, 0, 640, 320], [0.5, 0, 640, 320], "all"):
         with pytest.raises(pp.ConfigError):
             infer.check_config({**good, "detect": {"roi": roi}})
+
+
+def test_the_run_records_the_hash_of_the_weights_file(monkeypatch, tmp_path):
+    import hashlib
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"some weights")
+    install_stand_ins(monkeypatch, False)
+    config = infer.check_config({"class_map": {"0": "ball", "1": "player"}})
+    meta, _, _ = infer.detect_video("clip.mp4", str(weights), config, "cpu")
+    assert meta["weights"] == "best.pt"
+    assert meta["weights_sha256"] == hashlib.sha256(b"some weights").hexdigest()
+    meta, _, _ = infer.detect_video("clip.mp4", "missing.pt", config, "cpu")
+    assert meta["weights_sha256"] is None
