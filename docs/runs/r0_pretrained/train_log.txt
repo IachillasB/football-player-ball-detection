@@ -1,0 +1,10 @@
+Ultralytics 8.4.265  Python-3.12.10 torch-2.16.0+cu134 CUDA:0 (NVIDIA GeForce RTX 2060 SUPER, 8192MiB)
+YOLO26n summary (fused): 120 layers, 2,408,932 parameters, 0 gradients, 5.5 GFLOPs
+val: Fast image access  (ping: 0.0±0.0 ms, read: 875.7±447.0 MB/s, size: 170.4 KB)
+val: New cache created: ./data/coco_ids/valid/labels.cache
+                   all       2726      39039      0.646      0.502      0.527      0.332
+                person       2711      36834      0.874      0.804      0.868      0.579
+           sports ball       2202       2205      0.418      0.199      0.187     0.0842
+Speed: 0.7ms preprocess, 1.6ms inference, 0.0ms loss, 0.9ms postprocess per image
+validation took 48 s
+row appended to results.csv: {'run_id': 'r0_pretrained', 'git_commit': 'd060450634b0ee44e0235150f72b043c32b82c2c', 'config': 'configs/runs/r1_baseline.yaml (weights and imgsz only)', 'data_manifest_sha256': '4bac97c2a492de00fe41b9edf7ef6cf22111ea459bbe3957f72231bd63e5e9ec', 'model': 'yolo26n.pt', 'imgsz': 640, 'batch': 16, 'optimizer': '', 'lr0': '', 'epochs_done': 0, 'best_epoch': '', 'seed': '', 'changed_from_baseline': 'COCO-pretrained weights, no training; COCO person scored as player and sports ball as ball', 'player_ap50': '0.8680', 'player_ap50_95': '0.5790', 'ball_ap50': '0.1869', 'ball_ap50_95': '0.0842', 'train_minutes': '0.0', 'peak_vram_mb': 376, 'status': 'done'}

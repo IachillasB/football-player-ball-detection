@@ -91,6 +91,10 @@ def test_export_writes_cleaned_files(tmp_path):
 def test_validation_settings_refuse_the_nms_free_head():
     ok, err = ev.validation_settings("nms: null\nconf: null\niou: null\nmax_det: null\n", "")
     assert err is None and ok["nms_iou"] == 0.7 and ok["conf"] == 0.001
+    ok, err = ev.validation_settings("nms: null\nmax_det: 300\n", "")  # as after a resume
+    assert err is None and ok["args_yaml_values"]["max_det"] == "300"
+    bad, err = ev.validation_settings("nms: null\nmax_det: 100\n", "")
+    assert bad is None and "max_det" in err
     bad, err = ev.validation_settings("nms: false\n", "")
     assert bad is None and "nms" in err
     bad, err = ev.validation_settings("nms: null\niou: 0.5\n", "")

@@ -1,0 +1,26 @@
+{
+ "run_id": "r0_pretrained",
+ "split": "val",
+ "per_class": {
+  "player": {
+   "ap50": 0.868,
+   "ap50_95": 0.579
+  },
+  "ball": {
+   "ap50": 0.1869,
+   "ap50_95": 0.0842
+  }
+ },
+ "imgsz": 640,
+ "source": "results.csv row (4 decimals)",
+ "validation_settings": {
+  "head": "ordinary (one-to-many) head with external NMS; the NMS-free head was not used",
+  "nms_argument": "unset (None)",
+  "args_yaml_values": "no args.yaml (not a training run); the script passes none",
+  "conf": 0.001,
+  "nms_iou": 0.7,
+  "max_det": 300,
+  "max_det_raised_in_log": [],
+  "basis": "validation defaults of Ultralytics 8.4.265 (engine/validator.py, models/yolo/detect/val.py); not read back from the validator object"
+ }
+}

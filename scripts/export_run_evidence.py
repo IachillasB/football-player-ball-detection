@@ -109,9 +109,21 @@ def validation_settings(args_yaml, log_text):
         m = re.search(r"(?m)^%s:[ \t]*(.*)$" % key, args_yaml)
         if m:
             found[key] = m.group(1).split("#")[0].strip()
-    for key in ("nms", "conf", "iou", "max_det"):
-        if key in found and found[key].lower() not in ("", "null", "none", "~"):
-            return None, "args.yaml has %s: %s, expected it unset" % (key, found[key])
+    # A resumed run's args.yaml is rewritten from the checkpoint, where the in-training
+    # validator has already filled in its default (seen: max_det: 300). A value equal
+    # to the validation default is therefore accepted; nms must stay unset.
+    defaults = {"nms": None, "conf": 0.001, "iou": 0.7, "max_det": 300}
+    for key, default in defaults.items():
+        value = found.get(key, "").lower()
+        if value in ("", "null", "none", "~"):
+            continue
+        try:
+            same = default is not None and float(value) == float(default)
+        except ValueError:
+            same = False
+        if not same:
+            return None, "args.yaml has %s: %s, expected it unset or the validation default" \
+                % (key, found[key])
     raised = re.findall(r"(?m)^.*Setting max_det=\d+.*$", log_text)
     return {
         "head": "ordinary (one-to-many) head with external NMS; the NMS-free head was not used",
