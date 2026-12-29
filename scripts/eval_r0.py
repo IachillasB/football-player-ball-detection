@@ -34,8 +34,8 @@ def main():
     config_path = (c.ROOT / args.config).resolve()
     t = c.load_yaml(config_path)["train"]
     data = c.ROOT / "configs" / "coco_ids.yaml"
-    if not (c.ROOT / "data" / "coco_ids" / "valid" / "labels").is_dir():
-        sys.exit("run scripts/make_coco_id_labels.py first")
+    from make_coco_id_labels import require_split
+    require_split("valid")  # a missing folder would otherwise resolve to a wrong path
     os.chdir(c.ROOT)
 
     import torch

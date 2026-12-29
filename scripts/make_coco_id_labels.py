@@ -101,14 +101,33 @@ def write_yaml(path, data_dir):
         f.write("# scripts/make_coco_id_labels.py. Do not edit by hand.\n")
         f.write("# No `path` key: entries are relative to the folder of this file.\n")
         f.write("# `train` points at the validation images because the loader needs the key;\n")
-        f.write("# nothing is trained with this file. The test entry exists only after\n")
-        f.write("# `make_coco_id_labels.py --split test`, which is for the final evaluation.\n")
+        f.write("# nothing is trained with this file.\n")
+        f.write("# WARNING: the `test` entry is valid only after `make_coco_id_labels.py --split test`\n")
+        f.write("# has been run (first step of the final evaluation). Until the folder\n")
+        f.write("# data/coco_ids/test/images exists, Ultralytics resolves this entry to a wrong\n")
+        f.write("# folder (it drops the leading ../ when the target is missing). Code that uses\n")
+        f.write("# it must call require_split(\"test\") from make_coco_id_labels.py first.\n")
         f.write("train: %s/valid/images\n" % rel)
         f.write("val: %s/valid/images\n" % rel)
         f.write("test: %s/test/images\n" % rel)
         f.write("names:\n")
         for i, n in enumerate(COCO_NAMES):
             f.write("  %d: %s\n" % (i, n))
+
+
+def require_split(split, data_dir=None):
+    """Stop with a clear message unless the COCO-id copy of `split` exists.
+
+    Call this before using configs/coco_ids.yaml: for a missing folder Ultralytics does
+    not fail, it silently resolves the yaml entry to another path.
+    """
+    if split not in SPLITS:
+        sys.exit("unknown split %r; expected one of %s" % (split, ", ".join(SPLITS)))
+    folder = (DST if data_dir is None else Path(data_dir)) / split
+    if not (folder / "images").is_dir() or not (folder / "labels").is_dir():
+        sys.exit("data/coco_ids/%s is missing: run `python scripts/make_coco_id_labels.py "
+                 "--split %s` first" % (split, split))
+    return folder
 
 
 def main():

@@ -127,6 +127,12 @@ a copy of the validation labels with player as 0 and ball as 32, under `data/coc
 (outside git), and `scripts/eval_r0.py` validates the same `yolo26n.pt` on it with
 `classes=[0, 32]`, 640 px, `split="val"`.
 
+`configs/coco_ids.yaml` (in git, written by that script) also has a `test` entry. It is
+valid only after `python scripts/make_coco_id_labels.py --split test`, which belongs to
+the final evaluation and has not been run. Until `data/coco_ids/test/images` exists,
+Ultralytics resolves the entry to a wrong folder instead of failing, so code that uses
+it must call `require_split("test")` from that script first.
+
 COCO "person" also finds people in the crowd, staff, ball boys and substitutes, who are
 not labelled as players here. Those detections count as false positives, so the R0
 player precision and AP are lower partly because of this difference in definition, not

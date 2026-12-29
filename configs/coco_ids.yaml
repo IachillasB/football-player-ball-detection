@@ -3,8 +3,12 @@
 # scripts/make_coco_id_labels.py. Do not edit by hand.
 # No `path` key: entries are relative to the folder of this file.
 # `train` points at the validation images because the loader needs the key;
-# nothing is trained with this file. The test entry exists only after
-# `make_coco_id_labels.py --split test`, which is for the final evaluation.
+# nothing is trained with this file.
+# WARNING: the `test` entry is valid only after `make_coco_id_labels.py --split test`
+# has been run (first step of the final evaluation). Until the folder
+# data/coco_ids/test/images exists, Ultralytics resolves this entry to a wrong
+# folder (it drops the leading ../ when the target is missing). Code that uses
+# it must call require_split("test") from make_coco_id_labels.py first.
 train: ../data/coco_ids/valid/images
 val: ../data/coco_ids/valid/images
 test: ../data/coco_ids/test/images

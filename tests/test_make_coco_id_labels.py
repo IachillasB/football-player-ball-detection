@@ -45,6 +45,17 @@ def test_second_run_changes_nothing_and_test_split_reports_no_boxes(tmp_path):
     assert boxes is None
 
 
+def test_require_split_fails_clearly_when_the_folder_is_missing(tmp_path):
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        mk.require_split("test", tmp_path)
+    assert "--split test" in str(e.value)
+    with pytest.raises(SystemExit):
+        mk.require_split("train", tmp_path)
+    fake_split(tmp_path / "test")
+    assert mk.require_split("test", tmp_path) == tmp_path / "test"
+
+
 def test_split_argument_offers_valid_and_test_only():
     assert mk.SPLITS == ("valid", "test")
     assert mk.REMAP == {"1": "0", "0": "32"}
